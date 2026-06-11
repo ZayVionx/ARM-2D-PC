@@ -1,0 +1,1446 @@
+/*
+ * Copyright (c) 2009-2025 Arm Limited. All rights reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the License); you may
+ * not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an AS IS BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*============================ INCLUDES ======================================*/
+#define __QOI_LOADER_IMPLEMENT__
+
+#include "arm_2d.h"
+#include "arm_2d_helper.h"
+#include "qoi_loader.h"
+#include <assert.h>
+#include <string.h>
+
+#if defined(__clang__)
+#   pragma clang diagnostic push
+#   pragma clang diagnostic ignored "-Wunknown-warning-option"
+#   pragma clang diagnostic ignored "-Wreserved-identifier"
+#   pragma clang diagnostic ignored "-Wdeclaration-after-statement"
+#   pragma clang diagnostic ignored "-Wsign-conversion"
+#   pragma clang diagnostic ignored "-Wpadded"
+#   pragma clang diagnostic ignored "-Wcast-qual"
+#   pragma clang diagnostic ignored "-Wcast-align"
+#   pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#   pragma clang diagnostic ignored "-Wgnu-zero-variadic-macro-arguments"
+#   pragma clang diagnostic ignored "-Wmissing-braces"
+#   pragma clang diagnostic ignored "-Wunused-const-variable"
+#   pragma clang diagnostic ignored "-Wmissing-declarations"
+#   pragma clang diagnostic ignored "-Wmissing-variable-declarations"
+#   pragma clang diagnostic ignored "-Wtautological-pointer-compare"
+#   pragma clang diagnostic ignored "-Wunused-parameter"
+#elif __IS_COMPILER_GCC__
+#   pragma GCC diagnostic push
+#   pragma GCC diagnostic ignored "-Wpedantic"
+#   pragma GCC diagnostic ignored "-Wstrict-aliasing"
+#   pragma GCC diagnostic ignored "-Wnonnull-compare"
+#endif
+
+/*============================ MACROS ========================================*/
+
+
+#undef this
+#define this    (*ptThis)
+
+
+#define __WORKING_MEMORY_SIZE__     (((ARM_QOI_IO_BUFF_SIZE + 3) & ~0x3) + sizeof(arm_qoi_dec_ctx_t))
+
+/*============================ MACROFIED FUNCTIONS ===========================*/
+/*============================ TYPES =========================================*/
+
+enum {
+    QOI_CONTEXT_PREVIOUS_START,
+    QOI_CONTEXT_PREVIOUS_FRAME_START,
+    QOI_CONTEXT_PREVIOUS_TOP_RIGHT,
+};
+
+/*============================ PROTOTYPES ====================================*/
+
+
+/*!
+ *  \brief a method to load a specific part of an image
+ *  \param[in] pTarget a reference of an user object
+ *  \param[in] ptVRES a reference of this virtual resource
+ *  \param[in] ptRegion the target region of the image
+ *  \return intptr_t the address of a resource buffer which holds the content
+ */
+static
+intptr_t __arm_qoi_vres_asset_loader( uintptr_t pTarget,
+                                        arm_2d_vres_t *ptVRES,
+                                        arm_2d_region_t *ptRegion);
+
+/*!
+ *  \brief a method to despose the buffer
+ *  \param[in] pTarget a reference of an user object
+ *  \param[in] ptVRES a reference of this virtual resource
+ *  \param[in] pBuffer the target buffer
+ */
+static
+void  __arm_qoi_vres_buffer_deposer(  uintptr_t pTarget,
+                                        arm_2d_vres_t *ptVRES,
+                                        intptr_t pBuffer );
+
+static
+arm_2d_err_t __arm_2d_qoi_decode(arm_qoi_loader_t *ptThis, arm_2d_region_t *ptRegion, bool bUseContext);
+
+static
+bool __arm_qoi_decode_prepare(arm_qoi_loader_t *ptThis);
+
+ARM_NONNULL(1,2)
+static
+void __arm_qoi_save_context_to( arm_qoi_loader_t *ptThis, 
+                                arm_qoi_context_t *ptContext,
+                                arm_2d_location_t *ptLocation);
+
+ARM_NONNULL(1,2)
+static
+void __arm_qoi_context_add_to_list(   arm_qoi_context_t **ppList, 
+                                        arm_qoi_context_t *ptItem,
+                                        arm_2d_size_t tBlockSize,
+                                        bool bBackward);
+/*============================ GLOBAL VARIABLES ==============================*/
+/*============================ LOCAL VARIABLES ===============================*/
+/*============================ IMPLEMENTATION ================================*/
+
+ARM_NONNULL(1,2)
+arm_2d_err_t arm_qoi_loader_init( arm_qoi_loader_t *ptThis,
+                                  arm_qoi_loader_cfg_t *ptCFG)
+{
+    if (NULL == ptThis || NULL == ptCFG) {
+        return ARM_2D_ERR_INVALID_PARAM;
+    } else if (NULL == ptCFG->ptScene) {
+        return ARM_2D_ERR_MISSING_PARAM;
+    } else if ( (!ptCFG->bUseHeapForVRES)
+             && (NULL == ptCFG->ptScene)) {
+        return ARM_2D_ERR_MISSING_PARAM;
+#if __ARM_QOI_USE_LOADER_IO__
+    } else if (NULL == ptCFG->ImageIO.ptIO) {
+        return ARM_2D_ERR_MISSING_PARAM;
+    }
+#else
+    } else if (NULL == ptCFG->pchQOISource) {
+        return ARM_2D_ERR_MISSING_PARAM;
+    }
+#endif
+
+
+    memset(ptThis, 0, sizeof(arm_qoi_loader_t));
+
+    this.tCFG = *ptCFG;
+
+    this.vres.Load = &__arm_qoi_vres_asset_loader;
+    this.vres.Depose = &__arm_qoi_vres_buffer_deposer;
+
+    this.vres.tTile.tInfo.bIsRoot = true;
+    this.vres.tTile.tInfo.bVirtualResource = true;
+
+    this.Decoder.u3QOIOutputColourFormat = ARM_QOI_FORMAT;
+
+    if (this.tCFG.tColourInfo.chScheme != 0) {
+        /* use user specified colour format */
+        switch (this.tCFG.tColourInfo.chScheme) {
+            case ARM_2D_COLOUR_GRAY8:
+                this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_GRAY8;
+                this.vres.tTile.tColourInfo.chScheme = this.tCFG.tColourInfo.chScheme;
+                break;
+            case ARM_2D_COLOUR_MASK_A8:
+                if (ARM_QOI_MASK_CHN_ALPHA == this.tCFG.u2ChannelIndex) {
+                    this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_MASK_ONLY;
+                } else {
+                    this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_CHN_B 
+                                                         + this.tCFG.u2ChannelIndex 
+                                                         - ARM_QOI_MASK_CHN_BLUE;
+                }
+                this.vres.tTile.tColourInfo.chScheme = this.tCFG.tColourInfo.chScheme;
+                break;
+            case ARM_2D_COLOUR_RGB565:
+                this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_RGB565;
+                this.vres.tTile.tColourInfo.chScheme = this.tCFG.tColourInfo.chScheme;
+                break;
+            case ARM_2D_COLOUR_CCCN888:
+                this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_CCCN888;
+                this.vres.tTile.tColourInfo.chScheme = this.tCFG.tColourInfo.chScheme;
+                break;
+            case ARM_2D_COLOUR_BGRA8888:
+                this.Decoder.u3QOIOutputColourFormat = ARM_QOI_DEC_FORMAT_CCCA8888;
+                this.vres.tTile.tColourInfo.chScheme = this.tCFG.tColourInfo.chScheme;
+                break;
+            default:
+                this.vres.tTile.tColourInfo.chScheme = ARM_2D_COLOUR;
+                break;
+        }
+    } else {
+        this.vres.tTile.tColourInfo.chScheme = ARM_2D_COLOUR;
+    }
+    this.vres.tTile.tInfo.bHasEnforcedColour = true;
+
+    uint8_t chCurrentColourSize = (((ARM_2D_COLOUR & ARM_2D_COLOUR_SZ_msk)) >> ARM_2D_COLOUR_SZ_pos);
+    if ( (this.vres.tTile.tColourInfo.u3ColourSZ > chCurrentColourSize)
+      && (this.vres.tTile.tColourInfo.u3ColourSZ < ARM_2D_COLOUR_SZ_24BIT)) {
+        this.tCFG.bUseHeapForVRES = true;
+    }
+
+    do {
+        size_t nPixelSize = sizeof(COLOUR_INT);
+        //uint32_t nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+        size_t nBitsPerPixel = sizeof(COLOUR_INT) << 3;
+    
+        if (0 != this.vres.tTile.tColourInfo.chScheme) {
+            nBitsPerPixel = (1 << this.vres.tTile.tColourInfo.u3ColourSZ);
+            if (this.vres.tTile.tColourInfo.u3ColourSZ >= 3) {
+                if (this.vres.tTile.tColourInfo.u3ColourSZ == ARM_2D_COLOUR_SZ_24BIT) {
+                    nPixelSize = 3;
+                } else {
+                    nPixelSize = (1 << (this.vres.tTile.tColourInfo.u3ColourSZ - 3));
+                }
+                //nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+            } else {
+                /* for A1, A2 and A4 */
+                //size_t nPixelPerByte = 1 << (3 - this.vres.tTile.tColourInfo.u3ColourSZ);
+                //int16_t iOffset = ptRegion->tLocation.iX & (nPixelPerByte - 1);
+                
+                //uint32_t nBitsPerLine =  nBitsPerPixel * (iOffset + ptRegion->tSize.iWidth);
+                //nBytesPerLine = (nBitsPerLine + 7) >> 3;
+            }
+        }
+
+        this.u3PixelByteSize = nPixelSize;
+        this.u5BitsPerPixel = nBitsPerPixel - 1;
+
+    } while(0);
+
+    this.bInitialized = true;
+
+    /* try to decode */
+    do {
+        this.bErrorDetected = false;
+        //this.Decoder.nPosition = 0;
+        
+        __arm_qoi_decode_prepare(ptThis);
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        /* free scratch memory */
+        __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+        this.Decoder.pWorkMemory = NULL;
+    
+
+        if (this.bErrorDetected) {
+            return ARM_2D_ERR_IO_ERROR;
+        }
+    } while(0);
+
+    return ARM_2D_ERR_NONE;
+}
+
+#if __ARM_QOI_USE_LOADER_IO__
+static
+bool __arm_qoi_loader_io_seek(  uintptr_t pTarget, 
+                                int32_t offset, 
+                                int32_t whence)
+{
+    //assert(NULL != pTarget);
+    arm_qoi_loader_t *ptThis = (arm_qoi_loader_t *)pTarget;
+    
+    return ARM_2D_INVOKE(this.tCFG.ImageIO.ptIO->fnSeek, 
+                ARM_2D_PARAM(   this.tCFG.ImageIO.pTarget, 
+                                ptThis, 
+                                offset, 
+                                whence));
+    
+}
+
+static
+size_t __arm_qoi_loader_io_read (   uintptr_t pTarget,       
+                                    uint8_t *pchBuffer,
+                                    size_t tLength)
+{
+    arm_qoi_loader_t *ptThis = (arm_qoi_loader_t *)pTarget;
+
+    size_t tResult = tLength;
+    if (NULL != pchBuffer) {
+        tResult = ARM_2D_INVOKE(this.tCFG.ImageIO.ptIO->fnRead, 
+                    ARM_2D_PARAM(   this.tCFG.ImageIO.pTarget, 
+                                    ptThis, 
+                                    pchBuffer, 
+                                    tLength));
+    }
+
+    return tResult;
+}
+#endif
+
+static
+void __arm_qoi_loader_ctx_report_evt_handler(   uintptr_t pTarget,
+                                                arm_qoi_dec_t *ptDecoder,
+                                                arm_2d_location_t tLocation,
+                                                arm_qoi_dec_ctx_t *ptContext,
+                                                arm_qoi_ctx_evt_t tEvent)
+{
+    arm_qoi_loader_t *ptThis = (arm_qoi_loader_t *)pTarget;
+
+    switch (tEvent) {
+        case ARM_QOI_CTX_REPORT_START:
+            if (!this.Decoder.bContextInitialized) {
+                this.Decoder.bContextInitialized = true;
+
+                arm_qoi_dec_save_context(ptDecoder, &this.tContext[QOI_CONTEXT_PREVIOUS_FRAME_START].tSnapshot);
+
+                this.tContext[QOI_CONTEXT_PREVIOUS_START]          = this.tContext[QOI_CONTEXT_PREVIOUS_FRAME_START];
+                this.tContext[QOI_CONTEXT_PREVIOUS_TOP_RIGHT]      = this.tContext[QOI_CONTEXT_PREVIOUS_FRAME_START];
+            }
+            break;
+        case ARM_QOI_CTX_REPORT_TOP_LEFT:
+            if (this.bIsNewFrame) {
+                this.bIsNewFrame = false;
+                ARM_2D_LOG_INFO(
+                    CONTROLS, 
+                    3, 
+                    "QOI", 
+                    "Encounter a new frame, Save context to slot [QOI_CONTEXT_PREVIOUS_FRAME_START], x = %d, y = %d",
+                    tLocation.iX,
+                    tLocation.iY
+                );
+
+                __arm_qoi_save_context_to(ptThis, &this.tContext[QOI_CONTEXT_PREVIOUS_FRAME_START], &tLocation);
+            }
+
+            /* start of the target region */
+            ARM_2D_LOG_INFO(
+                CONTROLS, 
+                3, 
+                "QOI", 
+                "Save context to slot [QOI_CONTEXT_PREVIOUS_START], x = %d, y = %d",
+                tLocation.iX,
+                tLocation.iY
+            );
+            __arm_qoi_save_context_to(ptThis, &this.tContext[QOI_CONTEXT_PREVIOUS_START], &tLocation); 
+            break;
+        case ARM_QOI_CTX_REPORT_TOP_RIGHT:
+            ARM_2D_LOG_INFO(
+                CONTROLS, 
+                3, 
+                "QOI", 
+                "Save context to slot [QOI_CONTEXT_PREVIOUS_TOP_RIGHT], x = %d, y = %d",
+                tLocation.iX,
+                tLocation.iY
+            );
+            __arm_qoi_save_context_to(ptThis, &this.tContext[QOI_CONTEXT_PREVIOUS_TOP_RIGHT], &tLocation); 
+            break;
+        case ARM_QOI_CTX_REPORT_REF_GRID:
+            /* scan reference candidates */
+            if (this.bFullFrame) {
+                arm_qoi_context_t *ptCandiate = NULL;
+                arm_irq_safe {
+                    ptCandiate = this.Reference.ptCandidates;
+                    if (NULL != ptCandiate) {
+                        if (ptCandiate->tLocation.iX == tLocation.iX && ptCandiate->tLocation.iY == tLocation.iY) {
+                            /* save reference point */
+                            __arm_qoi_save_context_to(ptThis, ptCandiate, &tLocation);
+
+                            /* remove it from candidate list */
+                            ARM_LIST_STACK_POP(this.Reference.ptCandidates, ptCandiate);
+                            assert(NULL != ptCandiate);
+                        } else {
+                            ptCandiate = NULL;
+                        }
+                    }
+                }
+                if (NULL != ptCandiate) {
+                    __arm_qoi_context_add_to_list(&this.Reference.ptList, 
+                                                    ptCandiate, 
+                                                    (arm_2d_size_t){16, 16},
+                                                    true);
+                }
+            }
+            break;
+        case ARM_QOI_CTX_REPORT_END:
+            if (this.bFullFrame) {
+                this.bFullFrame = false;
+            }
+            break;
+        default:
+            assert(false);
+            break;
+    }
+}
+
+static
+bool __arm_qoi_decode_prepare(arm_qoi_loader_t *ptThis)
+{
+    assert(NULL != ptThis);
+    
+    if (!this.bInitialized) {
+        return false;
+    }
+
+    this.bErrorDetected = false;
+    //this.Decoder.nPosition = 0;
+
+    /* allocate memory */
+    do {
+    
+        this.Decoder.pWorkMemory = (void*)__arm_2d_allocate_scratch_memory(__WORKING_MEMORY_SIZE__, 4, ARM_2D_MEM_TYPE_FAST);
+        if (NULL == this.Decoder.pWorkMemory) {
+            this.bErrorDetected = true;
+            break;
+        } 
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* open low level IO */
+        if (!ARM_2D_INVOKE(this.tCFG.ImageIO.ptIO->fnOpen,
+                ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis))) {
+            this.bErrorDetected = true;
+            break;    
+        }
+    #endif
+        bool bPreBlendBGColour = false;
+
+        if (this.Decoder.tQOIDec.chChannels == 3) {
+            if (this.vres.tTile.tColourInfo.chScheme == ARM_2D_COLOUR_CCCA8888) {
+                this.vres.tTile.tColourInfo.chScheme = ARM_2D_COLOUR_CCCN888;
+            }
+        } else {
+            bPreBlendBGColour = !this.tCFG.bForceDisablePreBlendwithBG;
+        }
+
+        arm_qoi_cfg_t tCFG = {
+
+            .pchWorkingMemory = this.Decoder.pWorkMemory,
+            .hwSize = __WORKING_MEMORY_SIZE__,
+
+            .chOutputColourFormat = this.Decoder.u3QOIOutputColourFormat,
+            .bInvertColour = this.tCFG.bInvertColour,
+            .bBlendWithBG = bPreBlendBGColour,
+        
+        
+            .IO = {
+            #if __ARM_QOI_USE_LOADER_IO__
+                .fnRead     = &__arm_qoi_loader_io_read,
+                .fnSeek     = &__arm_qoi_loader_io_seek,
+            #endif
+                .fnReport   =   (this.tCFG.u2WorkMode == ARM_QOI_MODE_PARTIAL_DECODED)
+                            ?   &__arm_qoi_loader_ctx_report_evt_handler
+                            :   NULL,
+            },
+        #if !__ARM_QOI_USE_LOADER_IO__
+            .pchQOISource = this.tCFG.pchQOISource,
+        #endif
+            .pTarget = (uintptr_t)ptThis,
+        };
+
+        if (ARM_2D_ERR_NONE != arm_qoi_decoder_init( &this.Decoder.tQOIDec, 
+                                                    &tCFG)) {
+            this.bErrorDetected = true;
+            break;
+        }
+        
+
+        this.Decoder.bContextInitialized = false;
+
+        /* update image size */
+        this.vres.tTile.tRegion.tSize = this.Decoder.tQOIDec.tSize;
+
+        /* reset context */
+        memset(&this.tContext[0], 0, sizeof(this.tContext[0]));
+
+    } while(0);
+
+    if (this.bErrorDetected) {
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        if (NULL != this.Decoder.pWorkMemory) {
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+            this.Decoder.pWorkMemory = NULL;
+        }
+    
+
+        return false;
+    }
+
+    return true;
+}
+
+static
+void __arm_qoi_decode_fully(arm_qoi_loader_t *ptThis, 
+                              arm_2d_region_t *ptRegion,
+                              uint8_t *pchBuffer,
+                              int16_t iStrideInByte)
+{
+    assert(NULL != ptThis);
+    assert(NULL != ptRegion);
+    
+    if (!this.bInitialized) {
+        return ;
+    }
+
+    this.bErrorDetected = false;
+    //this.Decoder.nPosition = 0;
+
+    /* allocate memory */
+    do {
+    
+        //uint8_t chAlign = 0;
+//        if (3 == this.u3PixelByteSize) {
+//            chAlign = 1;
+//        } else {
+//            chAlign = this.u3PixelByteSize;
+//        }
+
+        if (!__arm_qoi_decode_prepare(ptThis)) {
+            break;
+        }
+
+
+        this.ImageBuffer.pchBuffer = pchBuffer;
+        this.iTargetStrideInByte = iStrideInByte;
+        this.ImageBuffer.tRegion = *ptRegion;
+
+        /* decoding */
+        if (ARM_2D_ERR_NONE != arm_qoi_decode(  &this.Decoder.tQOIDec, 
+                                                pchBuffer, 
+                                                ptRegion,
+                                                iStrideInByte)) {
+
+            this.ImageBuffer.pchBuffer = NULL;
+            this.iTargetStrideInByte = 0;
+            this.bErrorDetected = true;
+            break;    
+        }
+
+        this.ImageBuffer.pchBuffer = NULL;
+        this.iTargetStrideInByte = 0;
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        /* free scratch memory */
+        __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+        this.Decoder.pWorkMemory = NULL;
+    
+
+    } while(0);
+
+    if (this.bErrorDetected) {
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        if (NULL != this.Decoder.pWorkMemory) {
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+            this.Decoder.pWorkMemory = NULL;
+        }
+
+        if (NULL != this.ImageBuffer.pchBuffer) {
+            __arm_2d_free_scratch_memory(this.tCFG.u2ScratchMemType, this.ImageBuffer.pchBuffer);
+            this.ImageBuffer.pchBuffer = NULL;
+        }
+    }
+}
+
+ARM_NONNULL(1,2,3)
+static
+void __arm_qoi_decode_partial(arm_qoi_loader_t *ptThis, 
+                                arm_2d_region_t *ptRegion,
+                                uint8_t *pchBuffer,
+                                int16_t iStrideInByte)
+{
+    assert(NULL != ptThis);
+    assert(NULL != ptRegion);
+    assert(NULL != pchBuffer);
+    
+    if (!this.bInitialized || this.bErrorDetected) {
+        return ;
+    }
+
+    /* allocate memory */
+    do {
+    
+//        uint8_t chAlign = 0;
+//        if (3 == this.u3PixelByteSize) {
+//            chAlign = 1;
+//        } else {
+//            chAlign = this.u3PixelByteSize;
+//        }
+
+        this.ImageBuffer.pchBuffer = pchBuffer;
+        this.iTargetStrideInByte = iStrideInByte;
+        this.ImageBuffer.tRegion = *ptRegion;
+
+        /* decoding */
+        if (ARM_2D_ERR_NONE != __arm_2d_qoi_decode( ptThis, 
+                                                    ptRegion,
+                                                    true)) {
+
+            this.ImageBuffer.pchBuffer = NULL;
+            this.iTargetStrideInByte = 0;
+            this.bErrorDetected = true;
+            break;    
+        }
+
+    } while(0);
+
+    if (this.bErrorDetected) {
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        if (NULL != this.Decoder.pWorkMemory) {
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+            this.Decoder.pWorkMemory = NULL;
+        }
+
+        if (NULL != this.ImageBuffer.pchBuffer) {
+            __arm_2d_free_scratch_memory(this.tCFG.u2ScratchMemType, this.ImageBuffer.pchBuffer);
+            this.ImageBuffer.pchBuffer = NULL;
+        }
+    }
+}
+
+ARM_NONNULL(1)
+void arm_qoi_loader_on_load( arm_qoi_loader_t *ptThis)
+{
+    assert(NULL != ptThis);
+    
+    if (!this.bInitialized) {
+        return ;
+    }
+
+    this.bErrorDetected = false;
+    //this.Decoder.nPosition = 0;
+
+    /* allocate memory */
+    do {
+        //uint8_t chAlign = 0;
+//        if (3 == this.u3PixelByteSize) {
+//            chAlign = 1;
+//        } else {
+//            chAlign = this.u3PixelByteSize;
+//        }
+    
+        if (!__arm_qoi_decode_prepare(ptThis)) {
+            break;
+        }
+
+        if (ARM_QOI_MODE_PARTIAL_DECODED != this.tCFG.u2WorkMode) {
+
+        #if __ARM_QOI_USE_LOADER_IO__
+            /* close low level IO */
+            ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+                ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+        #endif
+            /* free scratch memory */
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+            this.Decoder.pWorkMemory = NULL;
+    
+        } else if (!this.bErrorDetected) {
+            this.bFullFrame = true;
+        }
+        
+    } while(0);
+
+
+    if (this.bErrorDetected) {
+
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+        if (NULL != this.Decoder.pWorkMemory) {
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+            this.Decoder.pWorkMemory = NULL;
+        }
+    
+        if (NULL != this.ImageBuffer.pchBuffer) {
+            __arm_2d_free_scratch_memory(this.tCFG.u2ScratchMemType, this.ImageBuffer.pchBuffer);
+            this.ImageBuffer.pchBuffer = NULL;
+        }
+    }
+
+}
+
+ARM_NONNULL(1)
+void arm_qoi_loader_depose( arm_qoi_loader_t *ptThis)
+{
+    assert(NULL != ptThis);
+
+    if (!this.bInitialized) {
+        return ;
+    }
+
+    if (ARM_QOI_MODE_PARTIAL_DECODED == this.tCFG.u2WorkMode) {
+    
+    #if __ARM_QOI_USE_LOADER_IO__
+        /* close low level IO */
+        ARM_2D_INVOKE_RT_VOID(this.tCFG.ImageIO.ptIO->fnClose,
+            ARM_2D_PARAM(this.tCFG.ImageIO.pTarget, ptThis));
+    #endif
+
+        this.ImageBuffer.pchBuffer = NULL;
+    } else if (ARM_QOI_MODE_PARTIAL_DECODED_TINY == this.tCFG.u2WorkMode) {
+        assert(NULL == this.ImageBuffer.pchBuffer);
+    }
+
+    if (NULL != this.Decoder.pWorkMemory) {
+        __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, this.Decoder.pWorkMemory);
+        this.Decoder.pWorkMemory = NULL;
+    }
+
+    if (NULL != this.ImageBuffer.pchBuffer) {
+        __arm_2d_free_scratch_memory(this.tCFG.u2ScratchMemType, this.ImageBuffer.pchBuffer);
+        this.ImageBuffer.pchBuffer = NULL;
+    }
+
+    /* free the candidates list */
+    do {
+        arm_qoi_context_t *ptItem = NULL;
+
+        arm_irq_safe {
+            ARM_LIST_STACK_POP(this.Reference.ptCandidates, ptItem);
+        }
+
+        if (NULL == ptItem) {
+            break;
+        }
+
+        __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, ptItem);
+    } while(1);
+
+    /* free the reference working list */
+    do {
+        arm_qoi_context_t *ptItem = NULL;
+
+        arm_irq_safe {
+            ARM_LIST_STACK_POP(this.Reference.ptList, ptItem);
+        }
+
+        if (NULL == ptItem) {
+            break;
+        }
+
+        __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, ptItem);
+    } while(1);
+
+}
+
+ARM_NONNULL(1)
+void arm_qoi_loader_on_frame_start( arm_qoi_loader_t *ptThis)
+{
+    assert(NULL != ptThis);
+
+    this.bIsNewFrame = true;
+
+    if (!this.bInitialized) {
+        return ;
+    }
+
+}
+
+ARM_NONNULL(1)
+void arm_qoi_loader_on_frame_complete( arm_qoi_loader_t *ptThis)
+{
+    assert(NULL != ptThis);
+    
+    if (!this.bInitialized) {
+        return ;
+    }
+
+}
+
+
+/*!
+ *  \brief a method to load a specific part of an image
+ *  \param[in] pTarget a reference of an user object
+ *  \param[in] ptVRES a reference of this virtual resource
+ *  \param[in] ptRegion the target region of the image
+ *  \return intptr_t the address of a resource buffer which holds the content
+ */
+static
+intptr_t __arm_qoi_vres_asset_loader( uintptr_t pTarget,
+                                        arm_2d_vres_t *ptVRES,
+                                        arm_2d_region_t *ptRegion)
+{
+    ARM_2D_UNUSED(pTarget);
+    ARM_2D_UNUSED(ptVRES);
+    arm_qoi_loader_t *ptThis = (arm_qoi_loader_t *)ptVRES;
+
+    if (!this.bInitialized) {
+        return (intptr_t)NULL;
+    }
+
+    COLOUR_INT *pBuffer = NULL;
+
+#if 0
+    size_t nPixelSize = sizeof(COLOUR_INT);
+    size_t tBufferSize = 0;
+    uint32_t nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+    size_t nBitsPerPixel = sizeof(COLOUR_INT) << 3;
+
+    if (0 != ptVRES->tTile.tColourInfo.chScheme) {
+        nBitsPerPixel = (1 << ptVRES->tTile.tColourInfo.u3ColourSZ);
+        if (ptVRES->tTile.tColourInfo.u3ColourSZ >= 3) {
+            nPixelSize = (1 << (ptVRES->tTile.tColourInfo.u3ColourSZ - 3));
+            nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+        } else {
+            /* for A1, A2 and A4 */
+            size_t nPixelPerByte = 1 << (3 - ptVRES->tTile.tColourInfo.u3ColourSZ);
+            int16_t iOffset = ptRegion->tLocation.iX & (nPixelPerByte - 1);
+            
+            uint32_t nBitsPerLine =  nBitsPerPixel * (iOffset + ptRegion->tSize.iWidth);
+            nBytesPerLine = (nBitsPerLine + 7) >> 3;
+        }
+    }
+#else
+    size_t nPixelSize = this.u3PixelByteSize;
+    size_t tBufferSize = 0;
+    size_t nBitsPerPixel = this.u5BitsPerPixel + 1;
+    uint32_t nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+
+    if (0 != ptVRES->tTile.tColourInfo.chScheme) {
+        //nBitsPerPixel = (1 << ptVRES->tTile.tColourInfo.u3ColourSZ);
+        if (ptVRES->tTile.tColourInfo.u3ColourSZ >= 3) {
+            //nPixelSize = (1 << (ptVRES->tTile.tColourInfo.u3ColourSZ - 3));
+            nBytesPerLine = ptRegion->tSize.iWidth * nPixelSize;
+        } else {
+            /* for A1, A2 and A4 */
+            size_t nPixelPerByte = 1 << (3 - ptVRES->tTile.tColourInfo.u3ColourSZ);
+            int16_t iOffset = ptRegion->tLocation.iX & (nPixelPerByte - 1);
+            
+            uint32_t nBitsPerLine =  nBitsPerPixel * (iOffset + ptRegion->tSize.iWidth);
+            nBytesPerLine = (nBitsPerLine + 7) >> 3;
+        }
+    }
+#endif
+
+    /* background load mode */
+    do {
+        if (ptVRES->tTile.tInfo.u3ExtensionID != ARM_2D_TILE_EXTENSION_VRES) {
+            break;
+        }
+
+        assert ((uintptr_t)NULL != ptVRES->tTile.nAddress);
+        int16_t iTargetStride = ptVRES->tTile.tInfo.Extension.VRES.iTargetStride;
+
+        switch(this.tCFG.u2WorkMode) {
+            case ARM_QOI_MODE_PARTIAL_DECODED:
+                __arm_qoi_decode_partial( ptThis, 
+                                            ptRegion, 
+                                            ptVRES->tTile.pchBuffer, 
+                                            iTargetStride * this.u3PixelByteSize );
+                break;
+            case ARM_QOI_MODE_PARTIAL_DECODED_TINY:
+                __arm_qoi_decode_fully(   ptThis, 
+                                            ptRegion, 
+                                            ptVRES->tTile.pchBuffer, 
+                                            iTargetStride * this.u3PixelByteSize );
+                break;
+        }
+
+        return ptVRES->tTile.nAddress;
+    } while(0);
+
+    /* default condition */
+    tBufferSize = ptRegion->tSize.iHeight * nBytesPerLine;
+    
+    if (this.tCFG.bUseHeapForVRES) {
+        pBuffer = __arm_2d_allocate_scratch_memory(tBufferSize, nPixelSize, this.tCFG.u2ScratchMemType);
+        assert(NULL != pBuffer);
+
+        if (NULL == pBuffer) {
+            return (intptr_t)NULL;
+        }
+    } else if (NULL != this.tCFG.ptScene->ptPlayer) {
+        arm_2d_pfb_t *ptPFB = __arm_2d_helper_pfb_new(&(this.tCFG.ptScene->ptPlayer->use_as__arm_2d_helper_pfb_t));
+        assert(NULL != ptPFB);
+        
+        assert(ptPFB->u24Size >= tBufferSize);
+        
+        if (tBufferSize > ptPFB->u24Size) {
+            return (intptr_t)NULL;
+        }
+        pBuffer = (COLOUR_INT *)((uintptr_t)ptPFB + sizeof(arm_2d_pfb_t));
+    } else {
+        return (intptr_t)NULL;
+    }
+
+    if (arm_qoi_decoder_is_pre_blend_with_background(&this.Decoder.tQOIDec)) {
+        switch(nBitsPerPixel) {
+            case 1:
+                if (this.tCFG.tBackgroundColour.chColour & 0x01) {
+                    memset( pBuffer,  0xFF, tBufferSize);
+                } else {
+                    memset( pBuffer,  0x00, tBufferSize);
+                }
+                break;
+            case 2: {
+                    uint8_t chColour = 0;
+                    switch (this.tCFG.tBackgroundColour.chColour & 0x3) {
+                        case 0:
+                            break;
+                        case 1:
+                            chColour = 0x55;
+                            break;
+                        case 2:
+                            chColour = 0xAA;
+                            break;
+                        case 3:
+                            chColour = 0xFF;
+                            break;
+                    }
+                    memset( pBuffer,  chColour, tBufferSize);
+                }
+                break;
+            case 4:
+                memset( pBuffer, 
+                        (   (this.tCFG.tBackgroundColour.chColour & 0xF)
+                        |   ((this.tCFG.tBackgroundColour.chColour & 0xF) << 4)),
+                        tBufferSize);
+            case 8:
+                memset(pBuffer, this.tCFG.tBackgroundColour.chColour, tBufferSize);
+                break;
+            case 16: {
+                    uint16_t *phwSource = (uint16_t *)pBuffer;
+                    size_t tPixels = ptRegion->tSize.iWidth * ptRegion->tSize.iHeight;
+                    do {
+                        *phwSource++ = this.tCFG.tBackgroundColour.hwColour;
+                    } while(--tPixels);
+                }
+                break;
+            case 24: {
+                    uint8_t *pchSource = (uint8_t *)pBuffer;
+                    size_t tPixels = ptRegion->tSize.iWidth * ptRegion->tSize.iHeight;
+                    do {
+                        *pchSource++ = this.tCFG.tBackgroundColour.chChannels[0];
+                        *pchSource++ = this.tCFG.tBackgroundColour.chChannels[1];
+                        *pchSource++ = this.tCFG.tBackgroundColour.chChannels[2];
+                    } while(--tPixels);
+                }
+                break;
+            case 32: {
+                    uint32_t *pwSource = (uint32_t *)pBuffer;
+                    size_t tPixels = ptRegion->tSize.iWidth * ptRegion->tSize.iHeight;
+                    do {
+                        *pwSource++ = this.tCFG.tBackgroundColour.wColour;
+                    } while(--tPixels);
+                }
+                break;
+            default:
+                assert(false);
+                break;
+        }
+    }
+
+    /* load content into the buffer */
+    if (nBitsPerPixel < 8) {
+    #if 0
+        /* A1, A2 and A4 support */
+        uintptr_t pSrc = __disp_adapter0_vres_get_asset_address(pTarget, ptVRES);
+        uintptr_t pDes = (uintptr_t)pBuffer;
+        
+        uint32_t iBitsperLineInSource = ptVRES->tTile.tRegion.tSize.iWidth * nBitsPerPixel;
+        int16_t iSourceStride = (int16_t)((uint32_t)(iBitsperLineInSource + 7) >> 3);
+
+        /* calculate offset */
+        pSrc += (ptRegion->tLocation.iY * iSourceStride);
+        pSrc += (ptRegion->tLocation.iX * nBitsPerPixel) >> 3;
+        
+        for (int_fast16_t y = 0; y < ptRegion->tSize.iHeight; y++) {
+            __disp_adapter0_vres_read_memory(   pTarget, 
+                                                (void *)pDes, 
+                                                (uintptr_t)pSrc, 
+                                                nBytesPerLine);
+
+            pDes += nBytesPerLine;
+            pSrc += iSourceStride;
+        }
+    #else
+        /* unsupport */
+        assert(false);
+    #endif
+    } else {
+
+        int16_t iTargetStride = ptRegion->tSize.iWidth;
+
+        switch(this.tCFG.u2WorkMode) {
+            case ARM_QOI_MODE_PARTIAL_DECODED:
+                __arm_qoi_decode_partial(   ptThis, 
+                                            ptRegion, 
+                                            (uint8_t *)pBuffer, 
+                                            iTargetStride * this.u3PixelByteSize );
+                break;
+            case ARM_QOI_MODE_PARTIAL_DECODED_TINY:
+                __arm_qoi_decode_fully(   ptThis, 
+                                            ptRegion, 
+                                            (uint8_t *)pBuffer, 
+                                            iTargetStride * this.u3PixelByteSize );
+                break;
+        }
+
+    } while(0);
+    
+    return (intptr_t)pBuffer;
+}
+
+/*!
+*  \brief a method to despose the buffer
+*  \param[in] pTarget a reference of an user object
+*  \param[in] ptVRES a reference of this virtual resource
+*  \param[in] pBuffer the target buffer
+*/
+static
+void  __arm_qoi_vres_buffer_deposer(  uintptr_t pTarget,
+                                        arm_2d_vres_t *ptVRES,
+                                        intptr_t pBuffer )
+{
+    ARM_2D_UNUSED(pTarget);
+    ARM_2D_UNUSED(ptVRES);
+    arm_qoi_loader_t *ptThis = (arm_qoi_loader_t *)ptVRES;
+
+    if (!this.bInitialized) {
+        return ;
+    }
+
+    if (this.tCFG.bUseHeapForVRES) {
+        if ((intptr_t)NULL != pBuffer) {
+            __arm_2d_free_scratch_memory(this.tCFG.u2ScratchMemType, (void *)pBuffer);
+        }
+    } else {
+
+        if ((intptr_t)NULL == pBuffer) {
+            return ;
+        }
+        
+        arm_2d_pfb_t *ptPFB = (arm_2d_pfb_t *)((uintptr_t)pBuffer - sizeof(arm_2d_pfb_t));
+        __arm_2d_helper_pfb_free(&(this.tCFG.ptScene->ptPlayer->use_as__arm_2d_helper_pfb_t), 
+                                 ptPFB);
+    }
+}
+
+/*----------------------------------------------------------------------------*
+ * Context                                                                    *
+ *----------------------------------------------------------------------------*/
+
+ARM_NONNULL(1,2)
+static
+void __arm_qoi_context_add_to_list(   arm_qoi_context_t **ppList, 
+                                        arm_qoi_context_t *ptItem,
+                                        arm_2d_size_t tBlockSize,
+                                        bool bBackward)
+{
+    assert(NULL != ppList);
+    assert(NULL != ptItem);
+
+    arm_2d_location_t tItemLocation = {
+        .iX = ptItem->tLocation.iX & ~(tBlockSize.iWidth - 1),
+        .iY = ptItem->tLocation.iY & ~(tBlockSize.iHeight - 1),
+    };
+
+    ptItem->tLocation = tItemLocation;
+
+    while(NULL != *ppList) {
+
+        arm_2d_location_t tTempLocation = {
+            .iX = (*ppList)->tLocation.iX & ~(tBlockSize.iWidth - 1),
+            .iY = (*ppList)->tLocation.iY & ~(tBlockSize.iHeight - 1),
+        };
+
+        if ((tTempLocation.iX == tItemLocation.iX)
+        &&  (tTempLocation.iY == tItemLocation.iY)) {
+            /* free the item */
+            __arm_2d_free_scratch_memory(ARM_2D_MEM_TYPE_FAST, ptItem);
+            return ;
+        }
+
+        if (bBackward) {
+            if (tTempLocation.iY > tItemLocation.iY) {
+                goto label_next_item;
+            }else if (  (tItemLocation.iY == tTempLocation.iY)
+                    &&  (tTempLocation.iX > tItemLocation.iX)) {
+                goto label_next_item;
+            } /*if ( (tTempLocation.iY < tItemLocation.iY) 
+                  || (   (tItemLocation.iY == tTempLocation.iY)
+                     &&  (tTempLocation.iX < tItemLocation.iX))) */
+            {
+
+                /* insert here */
+                arm_irq_safe {
+                    ARM_LIST_INSERT_AFTER((*ppList), ptItem);
+                }
+                return ;
+            }
+        } else {
+            if (tItemLocation.iY > tTempLocation.iY) {
+                goto label_next_item;
+            } else if ( (tItemLocation.iY == tTempLocation.iY)
+                    &&  (tItemLocation.iX > tTempLocation.iX)) {
+                goto label_next_item;
+            } /*if ( (tItemLocation.iY < tTempLocation.iY) 
+                  || (   (tItemLocation.iY == tTempLocation.iY)
+                     &&  (tItemLocation.iX < tTempLocation.iX))) */
+            {
+                /* insert here */
+                arm_irq_safe {
+                    ARM_LIST_INSERT_AFTER((*ppList), ptItem);
+                }
+                return ;
+            }
+        }
+
+label_next_item:
+        ppList = &((*ppList)->ptNext);
+    }
+
+    /* insert to the tail */
+    arm_irq_safe {
+        ARM_LIST_INSERT_AFTER((*ppList), ptItem);
+    }
+}
+
+ARM_NONNULL(1)
+arm_2d_err_t arm_qoi_loader_add_reference_point_in_image( arm_qoi_loader_t *ptThis, 
+                                                            arm_2d_location_t tLocation)
+{
+    assert(NULL != ptThis);
+    if (!this.bInitialized 
+    ||  this.bErrorDetected 
+    ||  this.tCFG.u2WorkMode != ARM_QOI_MODE_PARTIAL_DECODED) {
+        return ARM_2D_ERR_INVALID_STATUS;
+    }
+
+    arm_2d_region_t tImageRegion = {
+        .tSize = this.Decoder.tQOIDec.tSize,
+    };
+
+    if (!arm_2d_is_point_inside_region(&tImageRegion, &tLocation)) {
+        return ARM_2D_ERR_OUT_OF_REGION;
+    }
+
+    arm_qoi_context_t *ptItem = 
+        __arm_2d_allocate_scratch_memory(   sizeof(arm_qoi_context_t), 
+                                            __alignof__(arm_qoi_context_t),
+                                            ARM_2D_MEM_TYPE_FAST);
+
+    if (NULL == ptItem) {
+        return ARM_2D_ERR_INSUFFICIENT_RESOURCE;
+    }
+
+    memset(ptItem, 0, sizeof(arm_qoi_context_t));
+
+    ptItem->tLocation = tLocation;
+
+    arm_2d_size_t tBlockSize = {
+        .iWidth = 16,
+        .iHeight = 16,	
+    };
+
+    __arm_qoi_context_add_to_list(&this.Reference.ptCandidates, 
+                                    ptItem, 
+                                    tBlockSize,
+                                    false);
+
+    return ARM_2D_ERR_NONE;
+}
+
+ARM_NONNULL(1)
+arm_2d_err_t arm_qoi_loader_add_reference_point_on_canvas(
+                                            arm_qoi_loader_t *ptThis,
+                                            arm_2d_location_t tImageLocation,
+                                            arm_2d_location_t tReferencePoint)
+{
+    tReferencePoint.iX -= tImageLocation.iX;
+    tReferencePoint.iY -= tImageLocation.iY;
+
+    return arm_qoi_loader_add_reference_point_in_image(ptThis, 
+                                                         tReferencePoint);
+}
+
+ARM_NONNULL(1,2)
+arm_2d_err_t arm_qoi_loader_add_reference_point_on_virtual_screen(
+                            arm_qoi_loader_t *ptThis,
+                            arm_2d_tile_t *ptTile,
+                            arm_2d_location_t tImageLocationOnTile,
+                            arm_2d_location_t tReferencePointOnVirtualScreen)
+{
+    assert(NULL != ptThis);
+    assert(NULL != ptTile);
+
+    return arm_qoi_loader_add_reference_point_on_canvas(  
+            ptThis, 
+            arm_2d_get_absolute_location(ptTile, tImageLocationOnTile, true),
+            tReferencePointOnVirtualScreen);
+}
+
+
+ARM_NONNULL(1,2)
+static
+void __arm_qoi_save_context_to( arm_qoi_loader_t *ptThis, 
+                                arm_qoi_context_t *ptContext,
+                                arm_2d_location_t *ptLocation)
+{
+    assert(NULL != ptThis);
+    assert(NULL != ptContext);
+
+    arm_qoi_dec_save_context(&this.Decoder.tQOIDec, &ptContext->tSnapshot);
+
+    ptContext->tLocation = *ptLocation;
+}
+
+/*----------------------------------------------------------------------------*
+ * QOI Extension                                                          *
+ *----------------------------------------------------------------------------*/
+
+static
+arm_2d_err_t  __arm_2d_qoi_decode (
+    arm_qoi_loader_t *ptThis,
+    arm_2d_region_t *ptRegion,              /* Target Region inside the image */
+    bool bUseContex                         /* whether use context */
+)
+{
+    arm_2d_err_t rc = ARM_2D_ERR_NONE;
+
+    arm_qoi_dec_t *ptQOIDec = &this.Decoder.tQOIDec;
+    
+    this.Decoder.tDrawRegion = (arm_2d_region_t){
+        .tSize = ptQOIDec->tSize,
+    };
+
+#define __CHECK_CONTEXT(__CONTEXT_NAME)                                         \
+        ARM_2D_LOG_INFO(                                                        \
+            CONTROLS,                                                           \
+            1,                                                                  \
+            "QOI",                                                              \
+            "Check the context [" #__CONTEXT_NAME "] location: x=%d, y=%d...",  \
+            this.tContext[__CONTEXT_NAME].tLocation.iX,                         \
+            this.tContext[__CONTEXT_NAME].tLocation.iY                          \
+        );                                                                      \
+                                                                                \
+        if (__arm_2d_qoi_is_context_before_the_target_region(                   \
+                                    &this.tContext[__CONTEXT_NAME].tLocation,   \
+                                    &this.Decoder.tDrawRegion.tLocation)) {     \
+                                                                                \
+            ARM_2D_LOG_INFO(                                                    \
+                CONTROLS,                                                       \
+                2,                                                              \
+                "QOI",                                                          \
+                "The the context [" #__CONTEXT_NAME                             \
+                "] location is right before the target location!"               \
+            );                                                                  \
+                                                                                \
+            /* use previous start point */                                      \
+            arm_qoi_dec_resume_context(                                         \
+                                    ptQOIDec,                                   \
+                                    &this.tContext[__CONTEXT_NAME].tSnapshot);  \
+            break;                                                              \
+        }
+
+    if (NULL != ptRegion) {
+
+        ARM_2D_LOG_INFO(
+            CONTROLS, 
+            0, 
+            "QOI",
+            "\r\nQOIec Decoding...\r\n"
+            "==============================================================\r\n"
+            "Interested Region: x=%d, y=%d, width=%d, height=%d",
+            ptRegion->tLocation.iX,
+            ptRegion->tLocation.iY,
+            ptRegion->tSize.iWidth,
+            ptRegion->tSize.iHeight
+        );
+
+        if (!arm_2d_region_intersect(&this.Decoder.tDrawRegion, ptRegion, &this.Decoder.tDrawRegion)) {
+
+            ARM_2D_LOG_INFO(
+                CONTROLS, 
+                1, 
+                "QOI", 
+                "[SKIP] The interested region is outside of the image: width=%d, height=%d.",
+                this.Decoder.tDrawRegion.tSize.iWidth,
+                this.Decoder.tDrawRegion.tSize.iHeight
+            );
+
+            /* nothing to load */
+            return ARM_2D_ERR_NONE;
+        }
+
+        ARM_2D_LOG_INFO(
+            CONTROLS, 
+            1, 
+            "QOI", 
+            "Decoding Region: x=%d, y=%d, width=%d, height=%d",
+            this.Decoder.tDrawRegion.tLocation.iX,
+            this.Decoder.tDrawRegion.tLocation.iY,
+            this.Decoder.tDrawRegion.tSize.iWidth,
+            this.Decoder.tDrawRegion.tSize.iHeight
+        );
+    }
+
+    if (bUseContex && this.Decoder.bContextInitialized) {
+
+        do {
+            size_t tMIN = __SIZE_MAX__;
+            arm_qoi_context_t *ptStartPoint = NULL;
+            size_t tTargetPixelNumber = this.Decoder.tDrawRegion.tLocation.iY * ptQOIDec->tSize.iWidth
+                                    + this.Decoder.tDrawRegion.tLocation.iX;
+            size_t tCurrentDelta;
+            do  {
+                size_t tPixelNumber = arm_qoi_decoder_get_context_pixel_number(
+                                        arm_qoi_decoder_get_current_context(ptQOIDec));
+
+                tCurrentDelta = tTargetPixelNumber - tPixelNumber;
+            } while(0);
+            if (0 == tCurrentDelta) {
+                /* use current */
+                ARM_2D_LOG_INFO(
+                    CONTROLS, 
+                    1, 
+                    "QOI", 
+                    "Current location is right before the target region!"
+                );
+                break;
+            }
+            
+            arm_foreach(this.tContext) {
+                size_t tPixelNumber = 
+                    arm_qoi_decoder_get_context_pixel_number(&(_->tSnapshot));
+                
+                size_t tDelta = tTargetPixelNumber - tPixelNumber;
+                if (tPixelNumber <= tTargetPixelNumber && tDelta < tMIN) {
+                    ptStartPoint = _;
+                    tMIN = tDelta;
+
+                    ARM_2D_LOG_INFO(
+                        CONTROLS, 
+                        1, 
+                        "QOI", 
+                        "Saved Context Looks Good: distance %d, x=%d, y=%d...",
+                        tDelta,
+                        ptStartPoint->tLocation.iX,
+                        ptStartPoint->tLocation.iY
+                    );
+
+                    if (0 == tMIN) {
+                        goto label_find_the_start_point;
+                    }
+                }
+            }
+
+            arm_qoi_context_t *ptReference = this.Reference.ptList;
+            while(NULL != ptReference) {
+                size_t tPixelNumber = 
+                    arm_qoi_decoder_get_context_pixel_number(&(ptReference->tSnapshot));
+
+                size_t tDelta = tTargetPixelNumber - tPixelNumber;
+                if (tPixelNumber <= tTargetPixelNumber && tDelta < tMIN) {
+                    ptStartPoint = ptReference;
+                    tMIN = tDelta;
+
+                    ARM_2D_LOG_INFO(
+                        CONTROLS, 
+                        1, 
+                        "QOI", 
+                        "User Added Reference point Looks Good: distance %d, x=%d, y=%d...",
+                        tDelta,
+                        ptStartPoint->tLocation.iX,
+                        ptStartPoint->tLocation.iY
+                    );
+
+                    if (0 == tMIN) {
+                        goto label_find_the_start_point;
+                    }
+                }
+
+                ptReference = ptReference->ptNext;
+            }
+
+label_find_the_start_point:
+            if (NULL != ptStartPoint) {
+
+                if (tCurrentDelta < tMIN) {
+                    arm_2d_location_t tTempLocation;
+                    arm_qoi_decoder_get_context_location(   ptQOIDec, 
+                                                            NULL, 
+                                                            &tTempLocation);
+                    /* use current */
+                    ARM_2D_LOG_INFO(
+                        CONTROLS, 
+                        1, 
+                        "QOI", 
+                        "Current location is good : distance %d, x=%d, y=%d...",
+                        tCurrentDelta,
+                        tTempLocation.iX,
+                        tTempLocation.iY
+                    );
+                    break;
+                } else {
+
+                    ARM_2D_LOG_INFO(
+                        CONTROLS, 
+                        1, 
+                        "QOI", 
+                        "Find a context at point: x=%d, y=%d...",
+                        ptStartPoint->tLocation.iX,
+                        ptStartPoint->tLocation.iY
+                    );
+                    arm_qoi_dec_resume_context(ptQOIDec, &ptStartPoint->tSnapshot);
+                }
+            }
+        } while(0);
+
+        ARM_2D_LOG_INFO(
+            CONTROLS, 
+            1, 
+            "QOI", 
+            "Decoding...\r\n"
+            "---------------------------------------------"
+        );
+
+    } 
+
+    arm_qoi_decode( ptQOIDec, 
+                    this.ImageBuffer.pchBuffer, 
+                    &this.Decoder.tDrawRegion, 
+                    this.iTargetStrideInByte);
+
+
+    ARM_2D_LOG_INFO(
+        CONTROLS, 
+        1, 
+        "QOI", 
+        "End of Decoding...\r\n"
+        "==============================================================\r\n"
+    );
+
+
+	return rc;
+}
+
+#if defined(__clang__)
+#   pragma clang diagnostic pop
+#endif
