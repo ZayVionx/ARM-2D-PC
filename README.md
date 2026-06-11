@@ -1,4 +1,4 @@
-# ARM-2D-PC
+# ARM-2D-PC 可直接在PC端运行Demo
 
 ## 运行
 
