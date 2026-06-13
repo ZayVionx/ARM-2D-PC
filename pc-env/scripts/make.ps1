@@ -23,6 +23,10 @@ $wslDistroName        = 'Arm2D-PC'
 $wslInstaller         = Join-Path $offlineRoot 'wsl\wsl.2.7.8.0.x64.msi'
 $wslImage             = Join-Path $offlineRoot 'wsl\arm2d-ubuntu-24.04.tar'
 $wslDistroDir         = Join-Path $runtimeRoot 'wsl-distro'
+$wslFeatureNames      = @(
+    'Microsoft-Windows-Subsystem-Linux',
+    'VirtualMachinePlatform'
+)
 $workBuildProject     = Join-Path $workBuild $project
 $workObjProject       = Join-Path $workObj $project
 $workBuildMakeProject = "../../../pc-env/runtime/work/build/$project"
@@ -68,11 +72,156 @@ function Quote-Bash {
     return "'" + $Text.Replace("'", "'\''") + "'"
 }
 
+function ConvertTo-PlainText {
+    param($Output)
+    return (($Output | ForEach-Object { $_.ToString() }) -join "`n") -replace "`0", ''
+}
+
+function Test-IsAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-WindowsFeatureState {
+    param([Parameter(Mandatory = $true)][string]$FeatureName)
+
+    $feature = Get-WindowsOptionalFeature -Online -FeatureName $FeatureName -ErrorAction SilentlyContinue
+    if ($feature) {
+        return $feature.State.ToString()
+    }
+
+    if (Test-IsAdministrator) {
+        $output = & dism.exe /online /Get-FeatureInfo "/FeatureName:$FeatureName" /English 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            return 'Unknown'
+        }
+
+        $text = ConvertTo-PlainText $output
+        foreach ($line in ($text -split "`r?`n")) {
+            if ($line -match '^\s*State\s*:\s*(\S+)') {
+                return $Matches[1]
+            }
+        }
+    }
+
+    return 'Unknown'
+}
+
+function Get-WslFeaturesToEnable {
+    $features = @()
+
+    foreach ($featureName in $wslFeatureNames) {
+        $state = Get-WindowsFeatureState $featureName
+        if ($state -ne 'Enabled' -and $state -ne 'Unknown') {
+            $features += [pscustomobject]@{
+                Name  = $featureName
+                State = $state
+            }
+        }
+    }
+
+    return @($features)
+}
+
+function Enable-WslFeaturesHere {
+    param([Parameter(Mandatory = $true)][array]$Features)
+
+    foreach ($feature in $Features) {
+        Write-Host "Enabling Windows feature: $($feature.Name)"
+        & dism.exe /online /enable-feature "/featurename:$($feature.Name)" /all /norestart
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+
+    Write-Host ''
+    Write-Host 'WSL2 Windows features were enabled. Restart Windows, then run make check again.'
+    exit 1
+}
+
+function Start-ElevatedWslFeatureInstaller {
+    param([Parameter(Mandatory = $true)][array]$Features)
+
+    New-Item -ItemType Directory -Force -Path $pcenvTmp | Out-Null
+    $installerScript = Join-Path $pcenvTmp 'enable-wsl-features.ps1'
+    $lines = @(
+        '$ErrorActionPreference = ''Stop''',
+        'Write-Host ''Enabling ARM-2D-PC WSL2 Windows features...'''
+    )
+
+    foreach ($feature in $Features) {
+        $lines += "Write-Host 'Enabling Windows feature: $($feature.Name)'"
+        $lines += "dism.exe /online /enable-feature /featurename:$($feature.Name) /all /norestart"
+        $lines += 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
+    }
+
+    $lines += @(
+        'Write-Host ''''',
+        'Write-Host ''WSL2 Windows features were enabled. Restart Windows, then run make check again.''' ,
+        'Read-Host ''Press Enter to close this window'''
+    )
+
+    Set-Content -LiteralPath $installerScript -Value $lines -Encoding ASCII
+
+    try {
+        Start-Process -FilePath 'powershell.exe' `
+            -Verb RunAs `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installerScript`"")
+    } catch {
+        Write-Host 'ERROR: failed to open Administrator PowerShell.'
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+
+    Write-Host 'Administrator PowerShell was opened to enable WSL2 Windows features.'
+    Write-Host 'Approve the UAC prompt, wait for DISM to finish, restart Windows, then run make check again.'
+    exit 1
+}
+
+function Ensure-WslWindowsFeatures {
+    if (-not (Test-IsAdministrator)) {
+        return
+    }
+
+    $features = Get-WslFeaturesToEnable
+    if ($features.Count -eq 0) {
+        return
+    }
+
+    Write-Host 'WSL2 required Windows features are not enabled:'
+    foreach ($feature in $features) {
+        Write-Host "  $($feature.Name): $($feature.State)"
+    }
+    Write-Host ''
+
+    if (Test-IsAdministrator) {
+        Enable-WslFeaturesHere $features
+    }
+
+    Start-ElevatedWslFeatureInstaller $features
+}
+
+function Test-WslFeatureMissingError {
+    param([string]$Output)
+
+    if (-not $Output) {
+        return $false
+    }
+
+    return (
+        $Output -match 'HCS_E_SERVICE_NOT_AVAILABLE' -or
+        $Output -match 'required feature is not installed'
+    )
+}
+
 function Ensure-WslDistro {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
         Write-Host "ERROR: wsl.exe not found. Install $wslInstaller first."
         exit 1
     }
+
+    Ensure-WslWindowsFeatures
 
     if (-not (Test-Path -LiteralPath $wslImage)) {
         Write-Host "ERROR: $wslImage not found."
@@ -88,11 +237,29 @@ function Ensure-WslDistro {
     }
 
     Write-Host "Importing WSL distro: $wslDistroName"
-    New-Item -ItemType Directory -Force -Path $wslDistroDir | Out-Null
 
-    & wsl.exe --import $wslDistroName $wslDistroDir $wslImage --version 2
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
+    $importOutput = & $env:ComSpec /d /c "wsl.exe --import ""$wslDistroName"" ""$wslDistroDir"" ""$wslImage"" --version 2 2>&1"
+    $importExitCode = $LASTEXITCODE
+    $importText = ConvertTo-PlainText $importOutput
+    if ($importExitCode -ne 0) {
+        if (Test-WslFeatureMissingError $importText) {
+            $features = @()
+            foreach ($featureName in $wslFeatureNames) {
+                $features += [pscustomobject]@{
+                    Name  = $featureName
+                    State = 'Required'
+                }
+            }
+
+            Write-Host 'WSL2 required Windows features appear to be disabled.'
+            Start-ElevatedWslFeatureInstaller $features
+        }
+
+        if ($importText) {
+            Write-Host $importText
+        }
+
+        exit $importExitCode
     }
 }
 
@@ -108,12 +275,12 @@ function Invoke-WslCommand {
 
 function Invoke-WslExampleBuild {
     $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
-    Invoke-WslCommand "cd $template && rm -rf obj build && make"
+    Invoke-WslCommand "cd $template && make"
 }
 
 function Invoke-WslExampleRun {
     $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
-    Invoke-WslCommand "cd $template && rm -rf obj build && make && ./build/arm_2d"
+    Invoke-WslCommand "cd $template && make && ./build/arm_2d"
 }
 
 function Invoke-WslGuiBuild {
@@ -122,7 +289,7 @@ function Invoke-WslGuiBuild {
     $buildDir = '../../../pc-env/runtime/work/build/gui'
     $objDir = '../../../pc-env/runtime/work/obj/gui'
 
-    Invoke-WslCommand "cd $template && rm -rf $buildDir $objDir && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir"
+    Invoke-WslCommand "cd $template && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir"
 }
 
 function Invoke-WslGuiRun {
@@ -131,7 +298,7 @@ function Invoke-WslGuiRun {
     $buildDir = '../../../pc-env/runtime/work/build/gui'
     $objDir = '../../../pc-env/runtime/work/obj/gui'
 
-    Invoke-WslCommand "cd $template && rm -rf $buildDir $objDir && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir && ../../../pc-env/runtime/work/build/gui/arm_2d"
+    Invoke-WslCommand "cd $template && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir && ../../../pc-env/runtime/work/build/gui/arm_2d"
 }
 
 function Invoke-Check {

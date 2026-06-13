@@ -20,6 +20,12 @@ pc-env\offline\wsl\wsl.2.7.8.0.x64.msi
 pc-env\offline\wsl\arm2d-ubuntu-24.04.tar
 ```
 
+建议使用 Windows 内置 `tar.exe` 解压，不要使用资源管理器直接打开压缩包：
+```bat
+cd /d 项目根目录
+tar.exe -xf arm2d-pc-offline-env.zip -C .
+```
+
 2. 进入 WSL 离线环境目录（**支持任意磁盘路径，无需固定D盘**）
 ```bat
 # 项目根目录下跳转离线环境目录
