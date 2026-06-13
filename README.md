@@ -1,96 +1,247 @@
-# ARM-2D-PC 桌面仿真环境使用手册
-## 文档概述
-本文档为 ARM-2D 图形库 Windows PC 端仿真环境部署、编译、运行使用指南，基于WSL2 + SDL2 实现桌面端UI、动画仿真，**GUI工程代码可无缝直接移植至ARM开发板**，无需二次修改绘图逻辑。
+# ARM-2D-PC 桌面仿真环境使用说明
 
-## 一、前置环境要求
-### 1. 系统适配
-- 支持系统：Windows 10 2004及以上版本 / Windows 11 全版本
-- 硬件前置：BIOS开启 Intel VT-x / AMD-V 硬件虚拟化
-- 系统功能：提前开启「Windows子系统Linux(WSL)」「虚拟机平台」系统组件
+本文档用于在 Windows PC 上部署 ARM-2D 桌面仿真环境，并通过 WSL2 + SDL2 编译、运行 ARM-2D 示例和 `gui` 工程。
 
-### 2. 前置校验
-未开启虚拟化直接安装MSI会触发安装失败，务必提前配置系统功能。
+请按文档顺序执行，不要跳过环境检查、离线包解压和 `make check`。
 
-## 二、WSL2 环境安装部署
-1. 下载离线环境包
+## 1. 使用前确认
 
-从 GitHub Release 下载 `arm2d-pc-offline-env.zip`，解压到项目根目录。解压后应存在以下文件：
+### 1.1 系统要求
+
+- 操作系统：Windows 10 2004 及以上版本，或 Windows 11。
+- CPU 虚拟化：BIOS 已开启 Intel VT-x 或 AMD-V。
+- Windows 功能：已启用“适用于 Linux 的 Windows 子系统”和“虚拟机平台”。
+- 终端：CMD 或 Windows PowerShell。
+
+### 1.2 项目目录
+
+- 在 `ARM-2D-PC` 项目根目录执行所有命令。
+- 项目可以放在任意磁盘路径，不需要固定到 D 盘。
+- 不要手动修改或提交 `pc-env\runtime`，该目录由脚本自动生成。
+
+## 2. 解压离线环境包
+
+### 2.1 下载离线包
+
+下载地址：[ARM-2D-PC GitHub 仓库](https://github.com/ZayVionx/ARM-2D-PC)
+
+按顺序操作：
+
+1. 打开下载地址。
+
+   ![ARM-2D-PC 仓库页面](docs/images/offline-env-repo-page.png)
+
+2. 滚动到页面底部，找到离线环境包。
+
+   ![离线环境包位置](docs/images/offline-env-package-location.png)
+
+3. 下载 `arm2d-pc-offline-env.zip`，放到 `ARM-2D-PC` 项目根目录。
+
+### 2.2 解压离线包
+
+在项目根目录打开 CMD 或 PowerShell，执行：
+
+```bat
+tar.exe -xf arm2d-pc-offline-env.zip -C .
+```
+
+### 2.3 检查解压结果
+
+确认以下文件存在：
+
 ```text
 pc-env\offline\wsl\wsl.2.7.8.0.x64.msi
 pc-env\offline\wsl\arm2d-ubuntu-24.04.tar
 ```
 
-建议使用 Windows 内置 `tar.exe` 解压，不要使用资源管理器直接打开压缩包：
+## 3. 安装 WSL2 离线组件
+
+### 3.1 进入离线组件目录
+
 ```bat
-cd /d 项目根目录
-tar.exe -xf arm2d-pc-offline-env.zip -C .
+cd pc-env\offline\wsl
 ```
 
-2. 进入 WSL 离线环境目录（**支持任意磁盘路径，无需固定D盘**）
-```bat
-# 项目根目录下跳转离线环境目录
-cd .\pc-env\offline\wsl
+### 3.2 安装 WSL2
+
+双击运行：
+
+```text
+wsl.2.7.8.0.x64.msi
 ```
 
-3. 执行WSL2离线安装包
-双击运行目录内安装程序：`wsl.2.7.8.0.x64.msi`，全程默认下一步安装即可。
+安装过程保持默认选项。
 
-4. 收尾操作
-安装完成后**强制重启电脑**，使WSL2环境配置生效。
+### 3.3 重启电脑
 
-> `pc-env\runtime` 为本机运行目录，会自动保存 WSL 导入后的虚拟磁盘、编译缓存和临时文件，不需要上传到 GitHub。
+MSI 安装完成后，重启 Windows。
 
-## 三、项目编译与运行
-### 3.1 终端打开要求
-电脑重启后，在 **ARM-2D-PC 项目根目录** 右键打开 CMD / Windows PowerShell 终端。
+## 4. 检查并导入 WSL 环境
 
-### 3.2 标准运行指令（内置make环境）
+### 4.1 回到项目根目录
+
+重启后，在 `ARM-2D-PC` 项目根目录打开 CMD 或 PowerShell。
+
+### 4.2 执行环境检查
+
 ```bat
-# 清理历史编译缓存、产物
+make check
+```
+
+如果系统没有 `make` 命令，执行：
+
+```bat
+.\make.bat check
+```
+
+### 4.3 等待检查完成
+
+首次执行会导入 WSL 发行版 `Arm2D-PC`，导入位置为：
+
+```text
+pc-env\runtime\wsl-distro
+```
+
+看到以下输出表示环境可用：
+
+```text
+WSL build environment OK.
+```
+
+如果脚本提示需要启用 Windows 功能或重启，按提示完成后重新执行 `make check`。
+
+## 5. 编译并运行示例
+
+### 5.1 清理旧产物
+
+```bat
 make clean
-
-# 编译并启动对应仿真程序
-make run
 ```
 
-### 3.3 兜底运行指令（系统无make环境时使用）
-终端缺失`make`命令、提示「不是内部或外部命令」时，调用批处理脚本替代：
+无 `make` 命令时执行：
+
 ```bat
 .\make.bat clean
-.\make.bat run
 ```
 
-## 四、全局运行指令手册
-| 编译运行指令 | 功能详细说明 | 适用场景 |
-| ---- | ---- | ---- |
-| `make run` | 运行ARM-2D基础官方原生例程，基础图形、图层演示 | 环境校验、基础功能调试 |
-| `make run example` | 同上 | 同上 |
-| `make run gui` | 加载gui目录自定义UI绘制工程，桌面SDL窗口预览界面 | 开发板UI开发、界面仿真，代码可直接移植硬件 |
-| `make clean` | 清空全部编译中间文件、缓存，修复编译异常 | 工程重构、报错重置 |
+### 5.2 运行 ARM-2D 官方示例
 
-## 五、运行效果说明
-1. 执行启动指令后，自动唤起SDL渲染窗口，加载ARM-2D矢量动画、图层UI仿真演示；
-2. 终端同步输出编译日志、图形库运行日志；
-3. 直接关闭SDL演示窗口，即可正常退出仿真程序，无需额外终端指令。
+```bat
+make run 或者 make run example
+```
 
-### 效果预览
-| 编译运行终端窗口 | ARM-2D SDL UI仿真演示 |
+无 `make` 命令时执行：
+
+```bat
+.\make.bat run 或者 .\make.bat run example
+```
+
+### 5.3 运行本项目 GUI 工程
+
+```bat
+make run gui
+```
+
+无 `make` 命令时执行：
+
+```bat
+.\make.bat run gui
+```
+
+## 6. 常用命令
+
+| 操作 | 有 `make` 时 | 无 `make` 时 |
+| --- | --- | --- |
+| 检查环境 | `make check` | `.\make.bat check` |
+| 编译官方示例 | `make build` | `.\make.bat build` |
+| 运行官方示例 | `make run` | `.\make.bat run` |
+| 编译 GUI 工程 | `make build gui` | `.\make.bat build gui` |
+| 运行 GUI 工程 | `make run gui` | `.\make.bat run gui` |
+| 清理编译产物 | `make clean` | `.\make.bat clean` |
+| 清理后重新编译 | `make rebuild` | `.\make.bat rebuild` |
+| 清理后重新编译 GUI 工程 | `make rebuild gui` | `.\make.bat rebuild gui` |
+
+## 7. 运行结果
+
+执行运行命令后：
+
+- 终端输出编译日志和运行日志。
+- SDL 窗口显示 ARM-2D 图形或 `gui` 工程界面。
+- 关闭 SDL 窗口即可退出程序。
+
+| 编译运行终端窗口 | ARM-2D 官方DEMO 仿真演示 |
 | --- | --- |
-| ![ARM-2D PC 示例窗口](screenshot-build-run-terminal.png) | ![ARM-2D UI 演示](screenshot-arm-2d-sdl-demo.png) |
+| ![ARM-2D PC 示例窗口](docs/images/run-terminal.png) | ![ARM-2D UI 演示](docs/images/arm2d-sdl-demo.png) |
 
-## 六、核心开发说明
-1. PC端`gui`目录下所有绘图、UI布局代码**100%兼容ARM硬件开发板**，无需修改API、图层逻辑即可移植；
-2. PC仿真仅做界面、动画预览，硬件驱动、板级外设代码需单独适配开发板。
+## 8. GUI 开发入口
 
-## 七、高频问题FAQ
-### 问题1：MSI安装报错，提示虚拟化未开启
-解决方案：BIOS开启CPU虚拟化 + Windows启用「Linux子系统、虚拟机平台」组件后重试。
+### 8.1 编辑位置
 
-### 问题2：终端提示'make'不是内部或外部命令
-解决方案：直接使用 `.\make.bat` 替代全部make指令即可。
+本项目 GUI 代码位于：
 
-### 问题3：SDL窗口闪退、启动后无画面
-解决方案：执行`make clean`清理缓存，重新执行`make run`；关闭电脑显卡硬件加速。
+```text
+gui\gui_app
+```
 
-### 问题4：项目更换磁盘后指令执行失败
-解决方案：使用文档**相对路径指令**，不要使用原文档D盘固定绝对路径。
+### 8.2 开发流程
+
+1. 修改 `gui\gui_app` 下的界面、图层或动画代码。
+2. 回到项目根目录。
+3. 执行 `make run gui`。
+4. 在 SDL 窗口检查界面效果。
+5. 根据显示结果继续修改并重新运行。
+
+### 8.3 移植边界
+
+- `gui` 目录用于编写可复用的 ARM-2D UI 绘制逻辑。
+- PC 仿真用于验证界面、图层和动画效果。
+- 开发板显示驱动、输入设备和外设代码需要在目标硬件工程中单独适配。
+
+## 9. 常见问题
+
+### 9.1 MSI 安装失败或 WSL 无法启动
+
+按顺序检查：
+
+1. BIOS 是否已开启 CPU 虚拟化。
+2. Windows 是否已启用“适用于 Linux 的 Windows 子系统”。
+3. Windows 是否已启用“虚拟机平台”。
+4. 是否已在安装 MSI 后重启电脑。
+5. 是否已重新执行 `make check`。
+
+### 9.2 提示 `make` 不是内部或外部命令
+
+使用同名 `make.bat` 命令：
+
+```bat
+.\make.bat check
+.\make.bat run
+.\make.bat run gui
+```
+
+### 9.3 提示缺少 WSL 离线文件
+
+重新执行离线包解压，并确认以下文件存在：
+
+```text
+pc-env\offline\wsl\wsl.2.7.8.0.x64.msi
+pc-env\offline\wsl\arm2d-ubuntu-24.04.tar
+```
+
+### 9.4 SDL 窗口闪退或无画面
+
+按顺序处理：
+
+1. 关闭当前 SDL 窗口和终端。
+2. 在项目根目录执行 `make clean`。
+3. 重新执行 `make run` 或 `make run gui`。
+4. 仍无画面时，更新显卡驱动后重试。
+
+### 9.5 项目移动到其他磁盘后命令失败
+
+按顺序处理：
+
+1. 重新在项目根目录打开终端。
+2. 使用本文档中的相对路径命令。
+3. 重新执行 `make check`。
+4. 再执行 `make run` 或 `make run gui`。
