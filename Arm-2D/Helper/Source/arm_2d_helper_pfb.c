@@ -1153,13 +1153,29 @@ void __arm_2d_helper_update_dirty_region_working_list(
                                                 arm_2d_region_list_item_t *ptItem,
                                                 bool bEncounterDynamicDirtyRegion)
 {
-    assert(NULL != ptThis);
-    assert(NULL != ptItem);
+    /* 成员速查：
+     * - ptThis: PFB helper 控制块，本函数通过它访问内部 Adapter 状态和脏区域对象池。
+     * - ptItem: 本次输入的脏区域链表节点；其 tRegion 保存需要刷新的矩形区域。
+     * - tRegion: arm_2d_region_list_item_t 中的实际矩形，包含 tLocation 坐标和 tSize 尺寸。
+     * - tLocation.iX/iY: 矩形左上角坐标，用于计算边界、相交和日志输出。
+     * - tSize.iWidth/iHeight: 矩形宽高，用于计算像素数、边界和最小包围区域。
+     * - ptInternalNext: 内部优化链表使用的 next 指针，不影响用户链表 ptNext。
+     * - Adapter: arm_2d_helper_pfb_t 的运行时适配层状态，保存本帧 PFB 和脏区域优化状态。
+     * - Adapter.OptimizedDirtyRegions: 脏区域优化过程的临时链表集合。
+     * - ptCandidateList: 候选链表，保存尚未与工作链表合并/裁剪完成的脏区域。
+     * - ptWorkingList: 工作链表，保存已经处理完成、等待作为优化结果使用的脏区域。
+     * - ptFreeList: 内部脏区域节点空闲池，由对象池分配/释放函数维护。
+     * - iDirtyRegionFreeCount: 内部空闲池剩余节点计数，由对象池函数维护。
+     * - bFailedToOptimizeDirtyRegion: 优化失败标志；置位后放弃优化，避免使用不完整结果。
+     * - bFromInternalPool: 标记节点是否来自内部池；释放函数只回收内部池/堆借用节点。
+     */
+    assert(NULL != ptThis);                                               /* ptThis 必须指向有效 PFB helper 控制块。 */
+    assert(NULL != ptItem);                                               /* ptItem 必须指向有效脏区域节点，节点内 tRegion 才可使用。 */
 
     do {
-        arm_2d_region_list_item_t *ptDirtyRegion = ptItem;
+        arm_2d_region_list_item_t *ptDirtyRegion = ptItem;                /* 默认直接使用输入节点；ptDirtyRegion->tRegion 即本次候选脏区域。 */
 
-        if (bEncounterDynamicDirtyRegion) {
+        if (bEncounterDynamicDirtyRegion) {                               /* 动态脏区域节点生命周期可能由外部管理，需要复制到内部池节点。 */
 
             ARM_2D_LOG_INFO(
                 DIRTY_REGION_OPTIMISATION, 
@@ -1169,9 +1185,9 @@ void __arm_2d_helper_update_dirty_region_working_list(
                 (void *)ptItem
             );
 
-            ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis);
-            if (NULL == ptDirtyRegion) {
-                this.Adapter.bFailedToOptimizeDirtyRegion = true;
+            ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis); /* 通过 ptThis->Adapter.OptimizedDirtyRegions.ptFreeList 申请内部节点。 */
+            if (NULL == ptDirtyRegion) {                                  /* 内部节点申请失败，无法安全复制动态脏区域。 */
+                this.Adapter.bFailedToOptimizeDirtyRegion = true;         /* bFailedToOptimizeDirtyRegion 表示本轮脏区域优化失败。 */
 
                 ARM_2D_LOG_WARNING(
                     DIRTY_REGION_OPTIMISATION, 
@@ -1182,43 +1198,43 @@ void __arm_2d_helper_update_dirty_region_working_list(
                 );
 
             } else {
-                ptDirtyRegion->tRegion = ptItem->tRegion;
+                ptDirtyRegion->tRegion = ptItem->tRegion;                 /* tRegion 保存矩形范围；复制后内部节点可独立参与候选链表处理。 */
             }
         }
 
-        if (this.Adapter.bFailedToOptimizeDirtyRegion) {
-            __arm_2d_helper_dirty_region_pool_free(ptThis, ptDirtyRegion);
+        if (this.Adapter.bFailedToOptimizeDirtyRegion) {                  /* 若失败标志已置位，立即放弃后续候选/工作链表优化。 */
+            __arm_2d_helper_dirty_region_pool_free(ptThis, ptDirtyRegion); /* 释放内部池节点；bFromInternalPool 决定是否真正回收到池中。 */
             return ;
         }
 
         /* add dirty region to the candidate list */
         __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-            &this.Adapter.OptimizedDirtyRegions.ptCandidateList,
-            ptDirtyRegion
+            &this.Adapter.OptimizedDirtyRegions.ptCandidateList,          /* ptCandidateList 保存待处理候选区域，按面积权重插入。 */
+            ptDirtyRegion                                                 /* 候选节点携带 tRegion，后续与 ptWorkingList 中节点比较。 */
         );
     } while(0);
 
 label_start_process_candidate:
     /* the process loop */
     do {
-        arm_2d_region_list_item_t *ptCandidate = NULL;
+        arm_2d_region_list_item_t *ptCandidate = NULL;                    /* 当前候选节点；其 tRegion 是正在尝试优化的矩形。 */
 
 label_move_to_next_candidate:
         do {
             ptCandidate 
-                = this.Adapter.OptimizedDirtyRegions.ptCandidateList;
+                = this.Adapter.OptimizedDirtyRegions.ptCandidateList;     /* 从 ptCandidateList 链表头取面积较大的候选节点。 */
             
-            if (NULL == ptCandidate) {
+            if (NULL == ptCandidate) {                                    /* 候选链表为空，说明没有待处理脏区域。 */
                 break;
             }
 
             arm_2d_region_list_item_t *ptWorking
-                = this.Adapter.OptimizedDirtyRegions.ptWorkingList;
+                = this.Adapter.OptimizedDirtyRegions.ptWorkingList;       /* ptWorkingList 保存已接受的优化结果节点。 */
 
             /* remove the candidate from the list */
             __arm_2d_helper_remove_item_from_weighted_dirty_region_list(
-                &this.Adapter.OptimizedDirtyRegions.ptCandidateList,
-                ptCandidate
+                &this.Adapter.OptimizedDirtyRegions.ptCandidateList,      /* 从候选链表摘除当前节点，内部使用 ptInternalNext 串接。 */
+                ptCandidate                                               /* 被摘除节点的 ptInternalNext 会被清空，避免残留链表关系。 */
             );
 
             ARM_2D_LOG_INFO(
@@ -1227,17 +1243,17 @@ label_move_to_next_candidate:
                 "UPDATE_WORKING_LIST", 
                 "Get one candidate [%p], x:%d y:%d w:%d h:%d", 
                 (void *)ptCandidate,
-                ptCandidate->tRegion.tLocation.iX,
-                ptCandidate->tRegion.tLocation.iY,
-                ptCandidate->tRegion.tSize.iWidth,
-                ptCandidate->tRegion.tSize.iHeight
+                ptCandidate->tRegion.tLocation.iX,                       /* tLocation.iX 是候选矩形左上角 X 坐标。 */
+                ptCandidate->tRegion.tLocation.iY,                       /* tLocation.iY 是候选矩形左上角 Y 坐标。 */
+                ptCandidate->tRegion.tSize.iWidth,                       /* tSize.iWidth 是候选矩形宽度。 */
+                ptCandidate->tRegion.tSize.iHeight                       /* tSize.iHeight 是候选矩形高度。 */
             );
 
-            uint32_t wCandidatePixelCount = ptCandidate->tRegion.tSize.iHeight
-                                            * ptCandidate->tRegion.tSize.iWidth;
-            while(NULL != ptWorking) {
-                arm_2d_region_list_item_t *ptNextWorking = ptWorking->ptInternalNext;
-                arm_2d_region_t tEnclosureArea;
+            uint32_t wCandidatePixelCount = ptCandidate->tRegion.tSize.iHeight /* 候选 tSize.iHeight 用于计算候选区域面积。 */
+                                            * ptCandidate->tRegion.tSize.iWidth; /* 候选 tSize.iWidth 用于计算候选区域面积。 */
+            while(NULL != ptWorking) {                                      /* 遍历工作链表，将候选区域与每个已接受区域比较。 */
+                arm_2d_region_list_item_t *ptNextWorking = ptWorking->ptInternalNext; /* ptInternalNext 指向工作链表下一个节点，提前保存以便当前节点可能被删除。 */
+                arm_2d_region_t tEnclosureArea;                            /* 两个 tRegion 的最小包围矩形，必要时生成新候选。 */
 
                 ARM_2D_LOG_INFO(
                     DIRTY_REGION_OPTIMISATION, 
@@ -1245,16 +1261,16 @@ label_move_to_next_candidate:
                     "UPDATE_WORKING_LIST", 
                     "Try an exiting dirty region in working list [%p], x:%d y:%d w:%d h:%d", 
                     (void *)ptWorking,
-                    ptWorking->tRegion.tLocation.iX,
-                    ptWorking->tRegion.tLocation.iY,
-                    ptWorking->tRegion.tSize.iWidth,
-                    ptWorking->tRegion.tSize.iHeight
+                    ptWorking->tRegion.tLocation.iX,                      /* 工作矩形左上角 X 坐标。 */
+                    ptWorking->tRegion.tLocation.iY,                      /* 工作矩形左上角 Y 坐标。 */
+                    ptWorking->tRegion.tSize.iWidth,                      /* 工作矩形宽度。 */
+                    ptWorking->tRegion.tSize.iHeight                      /* 工作矩形高度。 */
                 );
 
-                int_fast8_t chResult = arm_2d_is_region_inside_target(&ptCandidate->tRegion,
-                                                                      &ptWorking->tRegion);
+                int_fast8_t chResult = arm_2d_is_region_inside_target(&ptCandidate->tRegion, /* 判断候选 tRegion 与目标关系。 */
+                                                                      &ptWorking->tRegion);  /* 工作 tRegion 作为目标区域参与包含关系判断。 */
 
-                if (1 == chResult) {
+                if (1 == chResult) {                                      /* 返回 1 表示候选 tRegion 完全在工作 tRegion 内。 */
                     /* the candidate is inside the working region,
                      * remove the candidate from the list 
                      */
@@ -1275,10 +1291,10 @@ label_move_to_next_candidate:
                     );
                 #endif
                     /* free the working item */
-                    __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate);
+                    __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate); /* 候选已被工作区域覆盖，按 bFromInternalPool 释放候选节点。 */
 
                     goto label_move_to_next_candidate;
-                } else if (-1 == chResult) {
+                } else if (-1 == chResult) {                              /* 返回 -1 表示工作 tRegion 完全在候选 tRegion 内。 */
                     /* remove the working item from the list */
 
                     ARM_2D_LOG_INFO(
@@ -1291,26 +1307,26 @@ label_move_to_next_candidate:
                     );
 
                     __arm_2d_helper_remove_item_from_weighted_dirty_region_list(
-                        &this.Adapter.OptimizedDirtyRegions.ptWorkingList,
-                        ptWorking
+                        &this.Adapter.OptimizedDirtyRegions.ptWorkingList, /* 从工作链表移除被候选覆盖的旧节点。 */
+                        ptWorking                                          /* ptWorking->ptInternalNext 会在摘除时清空。 */
                     );
 
                     /* free the working item */
-                    __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking);
+                    __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking); /* 旧工作节点不再需要，按 bFromInternalPool 回收到池中。 */
 
                     goto label_move_to_next_working;
                 } else {
                     
                     /* has overlap */
-                    arm_2d_region_get_minimal_enclosure(&ptWorking->tRegion, 
-                                                        &ptCandidate->tRegion,
-                                                        &tEnclosureArea);
+                    arm_2d_region_get_minimal_enclosure(&ptWorking->tRegion,  /* 工作 tRegion 是包围矩形输入之一。 */
+                                                        &ptCandidate->tRegion,/* 候选 tRegion 是包围矩形输入之一。 */
+                                                        &tEnclosureArea);     /* tEnclosureArea 保存两个矩形的最小包围结果。 */
                     uint32_t wWorkingItemPixelCount 
-                                        = ptWorking->tRegion.tSize.iWidth
-                                        * ptWorking->tRegion.tSize.iHeight;
+                                        = ptWorking->tRegion.tSize.iWidth    /* 工作 tRegion 宽度，用于计算工作区域面积。 */
+                                        * ptWorking->tRegion.tSize.iHeight;  /* 工作 tRegion 高度，用于计算工作区域面积。 */
 
-                    uint32_t wPixelsRegionEnclosure = tEnclosureArea.tSize.iHeight
-                                                    * tEnclosureArea.tSize.iWidth;
+                    uint32_t wPixelsRegionEnclosure = tEnclosureArea.tSize.iHeight /* 包围矩形高度，用于计算合并后的刷新代价。 */
+                                                    * tEnclosureArea.tSize.iWidth;  /* 包围矩形宽度，用于计算合并后的刷新代价。 */
 
 
                     ARM_2D_LOG_INFO(
@@ -1318,13 +1334,13 @@ label_move_to_next_candidate:
                         3, 
                         "UPDATE_WORKING_LIST", 
                         "Get the minimal enclosure region x=%d y%d w=%d h=%d", 
-                        tEnclosureArea.tLocation.iX,
-                        tEnclosureArea.tLocation.iY,
-                        tEnclosureArea.tSize.iWidth,
-                        tEnclosureArea.tSize.iHeight
+                        tEnclosureArea.tLocation.iX,                       /* 包围矩形左上角 X 坐标。 */
+                        tEnclosureArea.tLocation.iY,                       /* 包围矩形左上角 Y 坐标。 */
+                        tEnclosureArea.tSize.iWidth,                       /* 包围矩形宽度。 */
+                        tEnclosureArea.tSize.iHeight                       /* 包围矩形高度。 */
                     );
 
-                    if (wPixelsRegionEnclosure <= (wCandidatePixelCount + wWorkingItemPixelCount + 100)) {
+                    if (wPixelsRegionEnclosure <= (wCandidatePixelCount + wWorkingItemPixelCount + 100)) { /* 若合并区域额外像素代价较小，则合并两个 tRegion。 */
                         /* we only refresh the enclosure region to save time */
                         
                         ARM_2D_LOG_INFO(
@@ -1338,11 +1354,11 @@ label_move_to_next_candidate:
 
                         /* remove the working item from the list */
                         __arm_2d_helper_remove_item_from_weighted_dirty_region_list(
-                            &this.Adapter.OptimizedDirtyRegions.ptWorkingList,
-                            ptWorking
+                            &this.Adapter.OptimizedDirtyRegions.ptWorkingList, /* 从工作链表移除旧工作节点。 */
+                            ptWorking                                          /* 旧工作节点的 tRegion 会被包围矩形替代。 */
                         );
                         /* free the working item */
-                        __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking);
+                        __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking); /* 回收旧工作节点。 */
 
                         /* remove the candidate from the list */
                     #if 0
@@ -1352,20 +1368,20 @@ label_move_to_next_candidate:
                         );
                     #endif
                         /* free the candidate */
-                        __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate);
+                        __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate); /* 回收旧候选节点。 */
 
-                        arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis);
-                        if (NULL == ptDirtyRegion) {
-                            this.Adapter.bFailedToOptimizeDirtyRegion = true;
+                        arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis); /* 为合并后的包围矩形申请新节点。 */
+                        if (NULL == ptDirtyRegion) {                       /* 申请失败，无法保存合并结果。 */
+                            this.Adapter.bFailedToOptimizeDirtyRegion = true; /* 标记优化失败，调用者后续会放弃优化结果。 */
                             return ;
                         }
                         /* initialize the newly allocated dirty region item */
-                        ptDirtyRegion->tRegion = tEnclosureArea;
+                        ptDirtyRegion->tRegion = tEnclosureArea;           /* 新节点 tRegion 保存候选和工作区域的最小包围矩形。 */
 
                         /* update candidate list */
                         __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-                            &this.Adapter.OptimizedDirtyRegions.ptCandidateList,
-                            ptDirtyRegion
+                            &this.Adapter.OptimizedDirtyRegions.ptCandidateList, /* 合并后的新节点重新进入候选链表参与后续优化。 */
+                            ptDirtyRegion                                      /* 新候选节点携带合并后的 tRegion。 */
                         );
 
                         ARM_2D_LOG_INFO(
@@ -1383,13 +1399,13 @@ label_move_to_next_candidate:
 
                     /* remove common part */
                     do {
-                        arm_2d_region_t tOverlapped, tResidual;
-                        arm_2d_region_t *ptCResidual = NULL;
-                        arm_2d_region_t *ptWResidual = NULL;
+                        arm_2d_region_t tOverlapped, tResidual;            /* tOverlapped 保存交集；tResidual 保存裁掉交集后的剩余矩形。 */
+                        arm_2d_region_t *ptCResidual = NULL;               /* 非空表示候选 tRegion 可裁剪为剩余区域。 */
+                        arm_2d_region_t *ptWResidual = NULL;               /* 非空表示工作 tRegion 可裁剪为剩余区域。 */
                         
-                        if (!arm_2d_region_intersect(&ptWorking->tRegion, 
-                                                    &ptCandidate->tRegion,
-                                                    &tOverlapped)) {
+                        if (!arm_2d_region_intersect(&ptWorking->tRegion,  /* 工作 tRegion 参与交集计算。 */
+                                                    &ptCandidate->tRegion, /* 候选 tRegion 参与交集计算。 */
+                                                    &tOverlapped)) {        /* tOverlapped 输出两个矩形重叠部分。 */
                             break;
                         }
 
@@ -1398,102 +1414,102 @@ label_move_to_next_candidate:
                             4, 
                             "UPDATE_WORKING_LIST", 
                             "The candidate overlaps with the working region, x=%d y=%d w=%d h=%d", 
-                            tOverlapped.tLocation.iX,
-                            tOverlapped.tLocation.iY,
-                            tOverlapped.tSize.iWidth,
-                            tOverlapped.tSize.iHeight
+                            tOverlapped.tLocation.iX,                      /* 重叠区域左上角 X 坐标。 */
+                            tOverlapped.tLocation.iY,                      /* 重叠区域左上角 Y 坐标。 */
+                            tOverlapped.tSize.iWidth,                      /* 重叠区域宽度。 */
+                            tOverlapped.tSize.iHeight                      /* 重叠区域高度。 */
                         );
 
-                        int16_t iCX0 = ptCandidate->tRegion.tLocation.iX;
-                        int16_t iCX1 = ptCandidate->tRegion.tLocation.iX
-                                     + ptCandidate->tRegion.tSize.iWidth
+                        int16_t iCX0 = ptCandidate->tRegion.tLocation.iX;  /* 候选 tLocation.iX 是候选左边界。 */
+                        int16_t iCX1 = ptCandidate->tRegion.tLocation.iX   /* 候选 tLocation.iX 参与计算右边界。 */
+                                     + ptCandidate->tRegion.tSize.iWidth   /* 候选 tSize.iWidth 参与计算右边界。 */
                                      - 1;
-                        int16_t iCY0 = ptCandidate->tRegion.tLocation.iY;
-                        int16_t iCY1 = ptCandidate->tRegion.tLocation.iY
-                                     + ptCandidate->tRegion.tSize.iHeight
+                        int16_t iCY0 = ptCandidate->tRegion.tLocation.iY;  /* 候选 tLocation.iY 是候选上边界。 */
+                        int16_t iCY1 = ptCandidate->tRegion.tLocation.iY   /* 候选 tLocation.iY 参与计算下边界。 */
+                                     + ptCandidate->tRegion.tSize.iHeight  /* 候选 tSize.iHeight 参与计算下边界。 */
                                      - 1;
 
                         
-                        int16_t iWX0 = ptWorking->tRegion.tLocation.iX;
-                        int16_t iWX1 = ptWorking->tRegion.tLocation.iX
-                                     + ptWorking->tRegion.tSize.iWidth
+                        int16_t iWX0 = ptWorking->tRegion.tLocation.iX;    /* 工作 tLocation.iX 是工作左边界。 */
+                        int16_t iWX1 = ptWorking->tRegion.tLocation.iX     /* 工作 tLocation.iX 参与计算右边界。 */
+                                     + ptWorking->tRegion.tSize.iWidth     /* 工作 tSize.iWidth 参与计算右边界。 */
                                      - 1;
-                        int16_t iWY0 = ptWorking->tRegion.tLocation.iY;
-                        int16_t iWY1 = ptWorking->tRegion.tLocation.iY
-                                     + ptWorking->tRegion.tSize.iHeight
+                        int16_t iWY0 = ptWorking->tRegion.tLocation.iY;    /* 工作 tLocation.iY 是工作上边界。 */
+                        int16_t iWY1 = ptWorking->tRegion.tLocation.iY     /* 工作 tLocation.iY 参与计算下边界。 */
+                                     + ptWorking->tRegion.tSize.iHeight    /* 工作 tSize.iHeight 参与计算下边界。 */
                                      - 1;
 
-                        bool bXCinW = false;
-                        bool bXWinC = false;
-                        bool bYCinW = false;
-                        bool bYWinC = false;
+                        bool bXCinW = false;                              /* 候选 tRegion 的 X 范围是否包含在工作 tRegion 的 X 范围内。 */
+                        bool bXWinC = false;                              /* 工作 tRegion 的 X 范围是否包含在候选 tRegion 的 X 范围内。 */
+                        bool bYCinW = false;                              /* 候选 tRegion 的 Y 范围是否包含在工作 tRegion 的 Y 范围内。 */
+                        bool bYWinC = false;                              /* 工作 tRegion 的 Y 范围是否包含在候选 tRegion 的 Y 范围内。 */
 
-                        if (iCX0 < iWX0) {
-                            if (iCX1 >= iWX1) {
+                        if (iCX0 < iWX0) {                                /* 候选左边界在工作左边界左侧。 */
+                            if (iCX1 >= iWX1) {                            /* 候选右边界不小于工作右边界，说明工作 X 范围在候选内。 */
                                 /*
                                  *    [CCCCCCCCCCCCCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bXWinC = true;
+                                bXWinC = true;                             /* 标记工作 tRegion 的 X 范围被候选 tRegion 覆盖。 */
                             }
-                        } else if (iCX0 > iWX0) {
-                            if (iCX1 <= iWX1) {
+                        } else if (iCX0 > iWX0) {                         /* 候选左边界在工作左边界右侧。 */
+                            if (iCX1 <= iWX1) {                            /* 候选右边界不大于工作右边界，说明候选 X 范围在工作内。 */
                                 /*
                                  *               [CCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bXCinW = true;
+                                bXCinW = true;                             /* 标记候选 tRegion 的 X 范围被工作 tRegion 覆盖。 */
                             }
-                        } else {
-                            if (iCX1 <= iWX1) {
+                        } else {                                           /* 候选与工作左边界相同。 */
+                            if (iCX1 <= iWX1) {                            /* 候选右边界不大于工作右边界，候选 X 范围在工作内。 */
                                 /*
                                  *           [CCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bXCinW = true;
+                                bXCinW = true;                             /* 标记候选 tRegion 的 X 范围被工作 tRegion 覆盖。 */
                             } else {
                                 /*
                                  *           [CCCCCCCCCCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bXWinC = true;
+                                bXWinC = true;                             /* 标记工作 tRegion 的 X 范围被候选 tRegion 覆盖。 */
                             }
                         }
 
-                        if (iCY0 < iWY0) {
-                            if (iCY1 >= iWY1) {
+                        if (iCY0 < iWY0) {                                /* 候选上边界在工作上边界上方。 */
+                            if (iCY1 >= iWY1) {                            /* 候选下边界不小于工作下边界，说明工作 Y 范围在候选内。 */
                                 /*
                                  *    [CCCCCCCCCCCCCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bYWinC = true;
+                                bYWinC = true;                             /* 标记工作 tRegion 的 Y 范围被候选 tRegion 覆盖。 */
                             }
-                        } else if (iCY0 > iWY0) {
-                            if (iCY1 <= iWY1) {
+                        } else if (iCY0 > iWY0) {                         /* 候选上边界在工作上边界下方。 */
+                            if (iCY1 <= iWY1) {                            /* 候选下边界不大于工作下边界，说明候选 Y 范围在工作内。 */
                                 /*
                                  *               [CCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bYCinW = true;
+                                bYCinW = true;                             /* 标记候选 tRegion 的 Y 范围被工作 tRegion 覆盖。 */
                             }
-                        } else {
-                            if (iCY1 <= iWY1) {
+                        } else {                                           /* 候选与工作上边界相同。 */
+                            if (iCY1 <= iWY1) {                            /* 候选下边界不大于工作下边界，候选 Y 范围在工作内。 */
                                 /*
                                  *           [CCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bYCinW = true;
+                                bYCinW = true;                             /* 标记候选 tRegion 的 Y 范围被工作 tRegion 覆盖。 */
                             } else {
                                 /*
                                  *           [CCCCCCCCCCCCCCCC]
                                  *           [WWWWWWWWWWWW]
                                  */
-                                bYWinC = true;
+                                bYWinC = true;                             /* 标记工作 tRegion 的 Y 范围被候选 tRegion 覆盖。 */
                             }
                         }
 
-                        if (bXCinW) {
-                            if (!bYWinC) {
+                        if (bXCinW) {                                      /* 候选 X 范围在工作 X 范围内，可优先尝试沿 Y 方向裁剪候选。 */
+                            if (!bYWinC) {                                 /* 工作 Y 范围未被候选覆盖，候选可减去重叠后的 Y 向剩余。 */
                                 /* 
                                  * we don't care bYCinW, as (bYCinW == true) has 
                                  * been filtered before, i.e. the Candidate region
@@ -1516,12 +1532,12 @@ label_move_to_next_candidate:
 
                                 ptCResidual = 
                                     __arm_2d_remove_overlapped_region_vertically(
-                                                        &(ptCandidate->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptCandidate->tRegion), /* 从候选 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是候选和工作的公共部分。 */
+                                                        &tResidual);             /* tResidual 接收候选裁剪后的剩余矩形。 */
 
 
-                            } else if (iCX0 == iWX0 || iCX1 == iWX1) {
+                            } else if (iCX0 == iWX0 || iCX1 == iWX1) {     /* 两个矩形在左边界或右边界贴合，可横向裁剪工作区域。 */
                                 /* the candidate region sticks to the right side
                                  * or left side of the working region 
                                  *
@@ -1539,14 +1555,14 @@ label_move_to_next_candidate:
                                  */
                                 ptWResidual = 
                                     __arm_2d_remove_overlapped_region_horizontally(
-                                                        &(ptWorking->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptWorking->tRegion),   /* 从工作 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收工作裁剪后的剩余矩形。 */
 
                             }
-                        } else if (bXWinC) {
+                        } else if (bXWinC) {                               /* 工作 X 范围在候选 X 范围内，可优先尝试沿 Y 方向裁剪工作。 */
 
-                            if (!bYCinW) {
+                            if (!bYCinW) {                                 /* 候选 Y 范围未被工作覆盖，工作可减去重叠后的 Y 向剩余。 */
                                 /* 
                                  * we don't care bYWinC, as (bYWinC == true) has 
                                  * been filtered before, i.e. the Candidate region
@@ -1569,11 +1585,11 @@ label_move_to_next_candidate:
                                 
                                 ptWResidual = 
                                     __arm_2d_remove_overlapped_region_vertically(
-                                                        &(ptWorking->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptWorking->tRegion),   /* 从工作 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收工作裁剪后的剩余矩形。 */
 
-                            } else if (iCX0 == iWX0 || iCX1 == iWX1) {
+                            } else if (iCX0 == iWX0 || iCX1 == iWX1) {     /* 两个矩形在左边界或右边界贴合，可横向裁剪候选区域。 */
                                 /* the candidate region sticks to the right side
                                  * or left side of the working region 
                                  *
@@ -1593,13 +1609,13 @@ label_move_to_next_candidate:
 
                                 ptCResidual = 
                                     __arm_2d_remove_overlapped_region_horizontally(
-                                                        &(ptCandidate->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptCandidate->tRegion), /* 从候选 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收候选裁剪后的剩余矩形。 */
                             }
 
-                        } else if (bYCinW) {
-                            if (!bXWinC) {
+                        } else if (bYCinW) {                               /* 候选 Y 范围在工作 Y 范围内，可优先尝试沿 X 方向裁剪候选。 */
+                            if (!bXWinC) {                                 /* 工作 X 范围未被候选覆盖，候选可减去重叠后的 X 向剩余。 */
                                 /* 
                                  * we don't care bXCinW, as (bXCinW == true) has 
                                  * been filtered before, i.e. the Candidate region
@@ -1620,11 +1636,11 @@ label_move_to_next_candidate:
                                  */
                                 ptCResidual = 
                                     __arm_2d_remove_overlapped_region_horizontally(
-                                                        &(ptCandidate->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptCandidate->tRegion), /* 从候选 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收候选裁剪后的剩余矩形。 */
 
-                            } else if (iCY0 == iWY0 || iCY1 == iWY1) {
+                            } else if (iCY0 == iWY0 || iCY1 == iWY1) {     /* 两个矩形在上边界或下边界贴合，可纵向裁剪工作区域。 */
                                 /* the candidate region sticks to the top 
                                  * or bottom of the working region 
                                  *
@@ -1641,12 +1657,12 @@ label_move_to_next_candidate:
                                  */
                                 ptWResidual = 
                                     __arm_2d_remove_overlapped_region_vertically(
-                                                        &(ptWorking->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptWorking->tRegion),   /* 从工作 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收工作裁剪后的剩余矩形。 */
                             }
-                        } else if (bYWinC) {
-                            if (!bXCinW) {
+                        } else if (bYWinC) {                               /* 工作 Y 范围在候选 Y 范围内，可优先尝试沿 X 方向裁剪工作。 */
+                            if (!bXCinW) {                                 /* 候选 X 范围未被工作覆盖，工作可减去重叠后的 X 向剩余。 */
                                 /* 
                                  * we don't care bXWinC, as (bXWinC == true) has 
                                  * been filtered before, i.e. the Candidate region
@@ -1667,10 +1683,10 @@ label_move_to_next_candidate:
                                  */
                                 ptWResidual = 
                                     __arm_2d_remove_overlapped_region_horizontally(
-                                                        &(ptWorking->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
-                            } else if (iCY0 == iWY0 || iCY1 == iWY1) {
+                                                        &(ptWorking->tRegion),   /* 从工作 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收工作裁剪后的剩余矩形。 */
+                            } else if (iCY0 == iWY0 || iCY1 == iWY1) {     /* 两个矩形在上边界或下边界贴合，可纵向裁剪候选区域。 */
                                 /* the Working region sticks to the top 
                                  * or bottom of the working region 
                                  *
@@ -1687,15 +1703,15 @@ label_move_to_next_candidate:
                                  */
                                 ptCResidual = 
                                     __arm_2d_remove_overlapped_region_vertically(
-                                                        &(ptCandidate->tRegion),
-                                                        &tOverlapped,
-                                                        &tResidual);
+                                                        &(ptCandidate->tRegion), /* 从候选 tRegion 中裁掉重叠区域。 */
+                                                        &tOverlapped,            /* tOverlapped 是公共部分。 */
+                                                        &tResidual);             /* tResidual 接收候选裁剪后的剩余矩形。 */
 
                             }
                         }
 
 
-                        if (NULL != ptCResidual) {
+                        if (NULL != ptCResidual) {                         /* 候选区域被裁剪成功，需要用剩余 tRegion 替换原候选。 */
                             /* the candidate is inside the working region horizontally or vertically,
                              */
 
@@ -1715,28 +1731,28 @@ label_move_to_next_candidate:
                             );
                         #endif
                             /* free the candidate */
-                            __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate);
+                            __arm_2d_helper_dirty_region_pool_free(ptThis, ptCandidate); /* 原候选 tRegion 已被裁剪结果替代，可回收节点。 */
 
-                            arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis);
-                            if (NULL == ptDirtyRegion) {
-                                assert( false == ptCandidate->bFromInternalPool);
+                            arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis); /* 为候选剩余区域申请新内部节点。 */
+                            if (NULL == ptDirtyRegion) {                   /* 申请失败时无法保存候选剩余区域。 */
+                                assert( false == ptCandidate->bFromInternalPool); /* bFromInternalPool 表明原候选不应已被内部池释放。 */
 
                                 /* suppose nothing happened */
                                 break;
                             }
                             /* initialize the newly allocated dirty region item */
-                            ptDirtyRegion->tRegion = *ptCResidual;
+                            ptDirtyRegion->tRegion = *ptCResidual;         /* 新节点 tRegion 保存候选裁剪后的剩余矩形。 */
 
                             /* update candidate list */
                             __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-                                &this.Adapter.OptimizedDirtyRegions.ptCandidateList,
-                                ptDirtyRegion
+                                &this.Adapter.OptimizedDirtyRegions.ptCandidateList, /* 剩余候选重新加入候选链表继续优化。 */
+                                ptDirtyRegion                                      /* 新候选节点携带剩余 tRegion。 */
                             );
 
                             goto label_start_process_candidate;
                         }
 
-                        if (NULL != ptWResidual) {
+                        if (NULL != ptWResidual) {                         /* 工作区域被裁剪成功，需要用剩余 tRegion 替换原工作节点。 */
                             /* the working region is inside the candidate region horizontally or vertically,
                              * remove the working region from the list 
                              */
@@ -1750,33 +1766,33 @@ label_move_to_next_candidate:
                             );
 
                             __arm_2d_helper_remove_item_from_weighted_dirty_region_list(
-                                &this.Adapter.OptimizedDirtyRegions.ptWorkingList,
-                                ptWorking
+                                &this.Adapter.OptimizedDirtyRegions.ptWorkingList, /* 从工作链表摘除将被裁剪替换的工作节点。 */
+                                ptWorking                                          /* 摘除时清空 ptWorking->ptInternalNext。 */
                             );
 
                             /* free the working item */
-                            __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking);
+                            __arm_2d_helper_dirty_region_pool_free(ptThis, ptWorking); /* 原工作 tRegion 已被剩余区域替代，可回收节点。 */
 
-                            arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis);
-                            if (NULL == ptDirtyRegion) {
-                                assert( false == ptWorking->bFromInternalPool);
+                            arm_2d_region_list_item_t *ptDirtyRegion = __arm_2d_helper_dirty_region_pool_new(ptThis); /* 为工作剩余区域申请新内部节点。 */
+                            if (NULL == ptDirtyRegion) {                   /* 申请失败时无法保存工作剩余区域。 */
+                                assert( false == ptWorking->bFromInternalPool); /* bFromInternalPool 表明原工作不应已被内部池释放。 */
 
                                 /* add it back */
                                 __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-                                    &this.Adapter.OptimizedDirtyRegions.ptWorkingList,
-                                    ptWorking
+                                    &this.Adapter.OptimizedDirtyRegions.ptWorkingList, /* 申请失败则把原工作节点放回工作链表。 */
+                                    ptWorking                                          /* 原工作节点保留原 tRegion 继续有效。 */
                                 );
 
                                 /* suppose nothing happened */
                                 break;
                             }
 
-                            ptDirtyRegion->tRegion = *ptWResidual;
+                            ptDirtyRegion->tRegion = *ptWResidual;         /* 新节点 tRegion 保存工作裁剪后的剩余矩形。 */
 
                             /* update candidate list */
                             __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-                                &this.Adapter.OptimizedDirtyRegions.ptCandidateList,
-                                ptDirtyRegion
+                                &this.Adapter.OptimizedDirtyRegions.ptCandidateList, /* 工作剩余区域重新作为候选处理，避免与其他工作节点重叠。 */
+                                ptDirtyRegion                                      /* 新候选节点携带工作剩余 tRegion。 */
                             );
 
                             goto label_move_to_next_working;
@@ -1787,7 +1803,7 @@ label_move_to_next_candidate:
                 }
 label_move_to_next_working:
                 /* no overlap */
-                ptWorking = ptNextWorking;  /* get the next dirty region in the working list */
+                ptWorking = ptNextWorking;  /* ptNextWorking 来自 ptInternalNext，用于继续遍历工作链表下一个节点。 */
             }
 
             /* default: no way to optimize the candidate,
@@ -1803,8 +1819,8 @@ label_move_to_next_working:
             );
 
             __arm_2d_helper_add_item_to_weighted_dirty_region_list(
-                &this.Adapter.OptimizedDirtyRegions.ptWorkingList,
-                ptCandidate
+                &this.Adapter.OptimizedDirtyRegions.ptWorkingList,         /* 候选无法继续优化时，加入工作链表成为优化结果。 */
+                ptCandidate                                                /* ptCandidate->tRegion 是最终保留的脏区域矩形。 */
             );
 
 
@@ -1812,7 +1828,7 @@ label_move_to_next_working:
             //ptCandidate = ptNextCandiate;
         } while(true);
 
-        if (NULL == ptCandidate) {
+        if (NULL == ptCandidate) {                                         /* 候选链表已经取空，所有 tRegion 都已处理完。 */
             break;  /* all candidates are processed */
         }
     } while(true);
@@ -5543,4 +5559,3 @@ bool __arm_2d_helper_pfb_is_region_active1( const arm_2d_tile_t *ptTarget,
 
     return bResult;
 }
-

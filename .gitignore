@@ -1,0 +1,58 @@
+# Local editor settings
+/.vscode/
+/.idea/
+*.swp
+*.swo
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Build outputs
+build/
+obj/
+out/
+Debug/
+Release/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+
+# C/C++ intermediate files
+*.o
+*.obj
+*.d
+*.dep
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# ARM-2D PC local runtime outputs
+pc-env/runtime/
+Arm-2D/examples/[template][pc][vscode]/build/
+Arm-2D/examples/[template][pc][vscode]/obj/
+
+
+# Offline environment payloads for GitHub Releases, not normal commits
+pc-env/offline/wsl/*
+!pc-env/offline/wsl/.gitkeep
+pc-env/dist/
+*.vhd
+*.vhdx
+*.zip
+
+# Generated package/cache folders
+.cache/
+.tmp/
+tmp/

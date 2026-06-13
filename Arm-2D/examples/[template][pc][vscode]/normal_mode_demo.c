@@ -62,11 +62,6 @@
 #endif
 
 /*============================ MACROS ========================================*/
-
-#ifndef ARM_2D_PC_SKIP_DECODER_DEMOS
-#   define ARM_2D_PC_SKIP_DECODER_DEMOS        1
-#endif
-
 /*============================ MACROFIED FUNCTIONS ===========================*/
 /*============================ TYPES =========================================*/
 /*============================ GLOBAL VARIABLES ==============================*/
@@ -442,84 +437,66 @@ static demo_scene_t const c_SceneLoaders[] = {
 
 #if 1   /* Looping playlist */
 
-#define DEMO_SCENE_MS(__MS)        (((__MS) / 4) < 1200 ? 1200 : ((__MS) / 4))
-#define DEMO_SWITCH_PERIOD_MS      150
-
 #if defined(__DISP0_CFG_COLOR_SOLUTION__) && __DISP0_CFG_COLOR_SOLUTION__ == 1
-    { DEMO_SCENE_MS(13000),    scene_mono_loading_loader, },
-    { DEMO_SCENE_MS(5000),     scene_mono_histogram_loader, },
-    { DEMO_SCENE_MS(5000),     scene_mono_clock_loader, },
-    { DEMO_SCENE_MS(7000),     scene_mono_list_loader, },
-    { DEMO_SCENE_MS(15000),    scene_mono_tracking_list_loader, },
-    { DEMO_SCENE_MS(12000),    scene_mono_icon_menu_loader, }
+    { 13000,    scene_mono_loading_loader, },
+    { 5000,     scene_mono_histogram_loader, },
+    { 5000,     scene_mono_clock_loader, },
+    { 7000,     scene_mono_list_loader, },
+    { 15000,    scene_mono_tracking_list_loader, },
+    { 12000,    scene_mono_icon_menu_loader, }
 #else
-    { DEMO_SCENE_MS(3000),     scene_basics_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(10000),    scene_progress_status_loader, },
+    // { 3000,     scene_basics_loader, },
+    // { 10000,    scene_progress_status_loader, },
+    // { 20000,    scene_matrix_loader, },
+    // { 13000,    scene_fan_loader, },
+    // { 10000,    scene_console_window_loader, },
+    // { 20000,    scene_text_reader_loader, },
+    // { 30000,    scene_music_player_loader, },
+    // { 15000,    scene_meter_loader, },
+    // { 15000,    scene_ring_indicator_loader, },
+    // { 15000,    scene_warped_dial_loader, },
+    // { 30000,    scene_watch_face_01_loader, },
+    // { 30000,    scene_watch_loader, },
+    // { 20000,    scene_compass_loader, },
+    // { 10000,    scene_knob_loader, },
+    // { 5000,     scene_qrcode_loader, },
+    { 5000,     scene_pave_loader, },
+#if defined(RTE_Acceleration_Arm_2D_Extra_TJpgDec_Loader)
+    // { 5000,     scene_tjpgd_loader, },
+    { 8000,     scene_rickrolling_loader, },
 #endif
-    { DEMO_SCENE_MS(20000),    scene_matrix_loader, },
-    { DEMO_SCENE_MS(13000),    scene_fan_loader, },
-    { DEMO_SCENE_MS(10000),    scene_console_window_loader, },
-    { DEMO_SCENE_MS(20000),    scene_text_reader_loader, },
-    { DEMO_SCENE_MS(30000),    scene_music_player_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(15000),    scene_meter_loader, },
-    { DEMO_SCENE_MS(15000),    scene_ring_indicator_loader, },
+#if defined(RTE_Acceleration_Arm_2D_Extra_QOI_Loader)
+    // { 5000,     scene_qoi_loader, },
+    // { 5000,     scene_qoi_animation_loader, },
 #endif
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(15000),    scene_warped_dial_loader, },
-#endif
-    { DEMO_SCENE_MS(30000),    scene_watch_face_01_loader, },
-    { DEMO_SCENE_MS(30000),    scene_watch_loader, },
-    { DEMO_SCENE_MS(20000),    scene_compass_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(10000),    scene_knob_loader, },
-#endif
-    { DEMO_SCENE_MS(5000),     scene_qrcode_loader, },
-    { DEMO_SCENE_MS(5000),     scene_pave_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS && defined(RTE_Acceleration_Arm_2D_Extra_TJpgDec_Loader)
-    { DEMO_SCENE_MS(8000),     scene_rickrolling_loader, },
-#endif
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS && defined(RTE_Acceleration_Arm_2D_Extra_QOI_Loader)
-    { DEMO_SCENE_MS(5000),     scene_qoi_loader, },
-    { DEMO_SCENE_MS(5000),     scene_qoi_animation_loader, },
-#endif
-    { DEMO_SCENE_MS(10000),    scene_alarm_clock_loader, },
-    { DEMO_SCENE_MS(5000),     scene_atom_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(10000),    scene_histogram_loader, },
-#endif
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(120000),   scene_waveform_loader, },
-#endif
-    { DEMO_SCENE_MS(20000),    scene_iir_blur_loader, },
-    { DEMO_SCENE_MS(30000),    scene_bubble_charging_loader, },
-    { DEMO_SCENE_MS(29000),    scene_gas_gauge_loader, },
-    { DEMO_SCENE_MS(12000),    scene_listview_loader, },
-    { DEMO_SCENE_MS(12000),    scene_menu_loader, },
-    { DEMO_SCENE_MS(10000),    scene_ruler_loader, },
-    { DEMO_SCENE_MS(10000),    scene_hollow_out_list_loader, },
-    { DEMO_SCENE_MS(20000),    scene_panel_loader, },
-    { DEMO_SCENE_MS(20000),    scene_fitness_loader, },
-    { DEMO_SCENE_MS(40000),    scene_shaped_panel_loader, },
-    { DEMO_SCENE_MS(15000),    scene_transform_loader, },
-    { DEMO_SCENE_MS(15000),    scene_filters_loader, },
+    // { 10000,    scene_alarm_clock_loader, },
+    // { 5000,     scene_atom_loader, },
+    { 10000,    scene_histogram_loader, },
+    // { 120000,   scene_waveform_loader, },
+    // { 20000,    scene_iir_blur_loader, },
+    // { 30000,    scene_bubble_charging_loader, },
+    // { 29000,    scene_gas_gauge_loader, },
+    // { 12000,    scene_listview_loader, },
+    // { 12000,    scene_menu_loader, },
+    // { 10000,    scene_ruler_loader, },
+    // { 10000,    scene_hollow_out_list_loader, },
+    // { 20000,    scene_panel_loader, },
+    // { 20000,    scene_fitness_loader, },
+    // { 40000,    scene_shaped_panel_loader, },
+    // { 15000,    scene_transform_loader, },
+    // { 15000,    scene_filters_loader, },
 #if __GLCD_CFG_COLOUR_DEPTH__ == 16
-    { DEMO_SCENE_MS(28000),    scene_user_defined_opcode_loader, },
-    { DEMO_SCENE_MS(20000),    scene_space_badge_loader, },
+    // { 28000,    scene_user_defined_opcode_loader, },
+    // { 20000,    scene_space_badge_loader, },
 #endif
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(43000),    scene_radars_loader, },
-    { DEMO_SCENE_MS(20000),    scene_blink_loader, },
-#endif
-    { DEMO_SCENE_MS(10000),    scene_audiomark_loader, },
-#if !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(10000),    scene_flight_attitude_instrument_loader, },
-#endif
+    // { 43000,    scene_radars_loader, },
+    // { 20000,    scene_blink_loader, },
+    // { 10000,    scene_audiomark_loader, },
+    // { 10000,    scene_flight_attitude_instrument_loader, },
     
-#if __DISP0_CFG_VIRTUAL_RESOURCE_HELPER__ && !ARM_2D_PC_SKIP_DECODER_DEMOS
-    { DEMO_SCENE_MS(3000),     scene_virtual_resource_loader, },
-    { DEMO_SCENE_MS(5000),     scene_animate_background_loader, },
+#if __DISP0_CFG_VIRTUAL_RESOURCE_HELPER__
+    { 3000,     scene_virtual_resource_loader, },
+    { 5000,     scene_animate_background_loader, },
 #endif
 
 #endif
@@ -527,9 +504,9 @@ static demo_scene_t const c_SceneLoaders[] = {
 #else    /* debug list */
     {
         .fnLoader = 
-        scene_warped_dial_loader,
+        //scene_warped_dial_loader,
         //scene_hollow_out_list_loader,
-        //scene_large_lmsk_loader,
+        scene_large_lmsk_loader,
         //scene_lmsk_loader,
         //scene_zhrgb565_loader
         //scene_transform_inspection_loader,

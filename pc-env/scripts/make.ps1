@@ -1,21 +1,32 @@
 $ErrorActionPreference = 'Stop'
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pcenv = Split-Path -Parent $scriptRoot
-$root = Split-Path -Parent $pcenv
-$target = if ($args.Count -gt 0) { $args[0].ToLowerInvariant() } else { 'help' }
+$pcenv      = Split-Path -Parent $scriptRoot
+$root       = Split-Path -Parent $pcenv
+$target     = if ($args.Count -gt 0) { $args[0].ToLowerInvariant() } else { 'help' }
+$project    = if ($args.Count -gt 1) { $args[1].ToLowerInvariant() } else { 'example' }
 
-$arm2dSrc = Join-Path $root 'Arm-2D'
-$srcTemplate = Join-Path $arm2dSrc 'examples\[template][pc][vscode]'
-$mingw32Bin = Join-Path $pcenv 'tools\mingw32\bin'
-$makeExe = Join-Path $mingw32Bin 'mingw32-make.exe'
-$workRoot = Join-Path $pcenv 'work'
-$workArm2d = Join-Path $workRoot 'Arm-2D'
-$workBuild = Join-Path $workRoot 'build'
-$workObj = Join-Path $workRoot 'obj'
-$workBuildMake = '../../../pc-env/work/build'
-$workObjMake = '../../../pc-env/work/obj'
-$pcenvTmp = Join-Path $pcenv 'tmp'
+$arm2dSrc             = Join-Path $root 'Arm-2D'
+$srcTemplate          = Join-Path $arm2dSrc 'examples\[template][pc][vscode]'
+$hostRoot             = Join-Path $pcenv 'arm2d_host'
+$hostMakefile         = Join-Path $hostRoot 'Makefile'
+$offlineRoot          = Join-Path $pcenv 'offline'
+$runtimeRoot          = Join-Path $pcenv 'runtime'
+$workRoot             = Join-Path $runtimeRoot 'work'
+$workArm2d            = Join-Path $workRoot 'Arm-2D'
+$workBuild            = Join-Path $workRoot 'build'
+$workObj              = Join-Path $workRoot 'obj'
+$workBuildMake        = '../../../pc-env/runtime/work/build'
+$workObjMake          = '../../../pc-env/runtime/work/obj'
+$pcenvTmp             = Join-Path $runtimeRoot 'tmp'
+$wslDistroName        = 'Arm2D-PC'
+$wslInstaller         = Join-Path $offlineRoot 'wsl\wsl.2.7.8.0.x64.msi'
+$wslImage             = Join-Path $offlineRoot 'wsl\arm2d-ubuntu-24.04.tar'
+$wslDistroDir         = Join-Path $runtimeRoot 'wsl-distro'
+$workBuildProject     = Join-Path $workBuild $project
+$workObjProject       = Join-Path $workObj $project
+$workBuildMakeProject = "../../../pc-env/runtime/work/build/$project"
+$workObjMakeProject   = "../../../pc-env/runtime/work/obj/$project"
 
 $env:ROOT = $root
 if (-not $env:ComSpec) {
@@ -27,7 +38,6 @@ function Initialize-Environment {
     $env:TEMP = $pcenvTmp
     $env:TMP = $pcenvTmp
     $env:TMPDIR = $pcenvTmp
-    $env:PATH = "$mingw32Bin;$env:PATH"
 }
 
 function Invoke-Tool {
@@ -42,13 +52,94 @@ function Invoke-Tool {
     }
 }
 
+function ConvertTo-WslPath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $resolved = (Resolve-Path -LiteralPath $Path).Path -replace '\\','/'
+    if ($resolved -match '^([A-Za-z]):/(.*)$') {
+        return "/mnt/$($Matches[1].ToLowerInvariant())/$($Matches[2])"
+    }
+
+    return $resolved
+}
+
+function Quote-Bash {
+    param([Parameter(Mandatory = $true)][string]$Text)
+    return "'" + $Text.Replace("'", "'\''") + "'"
+}
+
+function Ensure-WslDistro {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        Write-Host "ERROR: wsl.exe not found. Install $wslInstaller first."
+        exit 1
+    }
+
+    if (-not (Test-Path -LiteralPath $wslImage)) {
+        Write-Host "ERROR: $wslImage not found."
+        exit 1
+    }
+
+    $distros = @(& wsl.exe --list --quiet) |
+        ForEach-Object { ($_ -replace "`0", '').Trim() } |
+        Where-Object { $_ }
+
+    if ($distros -contains $wslDistroName) {
+        return
+    }
+
+    Write-Host "Importing WSL distro: $wslDistroName"
+    New-Item -ItemType Directory -Force -Path $wslDistroDir | Out-Null
+
+    & wsl.exe --import $wslDistroName $wslDistroDir $wslImage --version 2
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+function Invoke-WslCommand {
+    param([Parameter(Mandatory = $true)][string]$Command)
+
+    Ensure-WslDistro
+    & wsl.exe -d $wslDistroName -- bash -lc $Command
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+function Invoke-WslExampleBuild {
+    $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
+    Invoke-WslCommand "cd $template && rm -rf obj build && make"
+}
+
+function Invoke-WslExampleRun {
+    $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
+    Invoke-WslCommand "cd $template && rm -rf obj build && make && ./build/arm_2d"
+}
+
+function Invoke-WslGuiBuild {
+    $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
+    $hostMakefileWsl = ConvertTo-WslPath $hostMakefile
+    $buildDir = '../../../pc-env/runtime/work/build/gui'
+    $objDir = '../../../pc-env/runtime/work/obj/gui'
+
+    Invoke-WslCommand "cd $template && rm -rf $buildDir $objDir && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir"
+}
+
+function Invoke-WslGuiRun {
+    $template = Quote-Bash (ConvertTo-WslPath $srcTemplate)
+    $hostMakefileWsl = ConvertTo-WslPath $hostMakefile
+    $buildDir = '../../../pc-env/runtime/work/build/gui'
+    $objDir = '../../../pc-env/runtime/work/obj/gui'
+
+    Invoke-WslCommand "cd $template && rm -rf $buildDir $objDir && mkdir -p $buildDir $objDir && make -f '$hostMakefileWsl' BUILD_DIR=$buildDir OBJ_DIR=$objDir && ../../../pc-env/runtime/work/build/gui/arm_2d"
+}
+
 function Invoke-Check {
     Initialize-Environment
 
     Write-Host "PCENV=$pcenv"
     Write-Host "ROOT=$root"
     Write-Host "ARM2D_SRC=$arm2dSrc"
-    Write-Host "MINGW32_BIN=$mingw32Bin"
     Write-Host ''
 
     if (-not (Test-Path -LiteralPath (Join-Path $arm2dSrc 'README.md'))) {
@@ -61,46 +152,30 @@ function Invoke-Check {
         exit 1
     }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $mingw32Bin 'gcc.exe'))) {
-        Write-Host 'ERROR: gcc.exe not found.'
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+        Write-Host 'ERROR: wsl.exe not found.'
         exit 1
     }
 
-    if (-not (Test-Path -LiteralPath $makeExe)) {
-        Write-Host 'ERROR: mingw32-make.exe not found.'
-        exit 1
-    }
-
-    where.exe gcc
-    where.exe i686-w64-mingw32-gcc
-    where.exe mingw32-make
+    Ensure-WslDistro
 
     Write-Host ''
-    Write-Host 'PC environment OK.'
+    Write-Host 'WSL build environment OK.'
 }
 
 function Invoke-Build {
-    Initialize-Environment
-
-    $templateMakefile = Join-Path $srcTemplate 'Makefile'
-    if (-not (Test-Path -LiteralPath $templateMakefile)) {
-        Write-Host 'ERROR: source template Makefile not found.'
-        Write-Host "Expected: $templateMakefile"
-        exit 1
+    if ($project -eq 'example') {
+        Invoke-WslExampleBuild
+        return
     }
 
-    New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
-    New-Item -ItemType Directory -Force -Path $workBuild | Out-Null
-    New-Item -ItemType Directory -Force -Path $workObj | Out-Null
+    if ($project -eq 'gui') {
+        Invoke-WslGuiBuild
+        return
+    }
 
-    $env:SHELL = $env:ComSpec
-    Push-Location -LiteralPath $srcTemplate
-    try {
-        Invoke-Tool $makeExe "SHELL=$($env:ComSpec)" "BUILD_DIR=$workBuildMake" "OBJ_DIR=$workObjMake"
-    }
-    finally {
-        Pop-Location
-    }
+    Write-Host "ERROR: unknown project '$project'. Use 'example' or 'gui'."
+    exit 1
 }
 
 function Remove-Tree {
@@ -112,14 +187,14 @@ function Remove-Tree {
 }
 
 function Invoke-Clean {
-    Initialize-Environment
-
     Write-Host 'Cleaning PC environment build outputs...'
+
     Remove-Tree $workBuild
     Remove-Tree $workObj
     Remove-Tree $workArm2d
     Remove-Tree (Join-Path $srcTemplate 'build')
     Remove-Tree (Join-Path $srcTemplate 'obj')
+
     Write-Host 'Clean done.'
 }
 
@@ -134,17 +209,18 @@ function Invoke-Sync {
 }
 
 function Invoke-Run {
-    Invoke-Build
-
-    $exe = Join-Path $workBuild 'arm_2d.exe'
-    if (-not (Test-Path -LiteralPath $exe)) {
-        Write-Host ''
-        Write-Host "ERROR: $exe not found."
-        exit 1
+    if ($project -eq 'example') {
+        Invoke-WslExampleRun
+        return
     }
 
-    & $exe
-    exit $LASTEXITCODE
+    if ($project -eq 'gui') {
+        Invoke-WslGuiRun
+        return
+    }
+
+    Write-Host "ERROR: unknown project '$project'. Use 'example' or 'gui'."
+    exit 1
 }
 
 Set-Location -LiteralPath $root
@@ -160,7 +236,12 @@ switch ($target) {
         Invoke-Build
     }
     default {
-        $makefile = Join-Path $root 'Makefile'
-        Invoke-Tool $makeExe --no-print-directory -f $makefile @args
+        Write-Host 'Available commands:'
+        Write-Host '  make check'
+        Write-Host '  make build [example|gui]'
+        Write-Host '  make run [example|gui]'
+        Write-Host '  make clean'
+        Write-Host '  make rebuild [example|gui]'
+        exit 0
     }
 }

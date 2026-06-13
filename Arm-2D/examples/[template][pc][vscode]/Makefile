@@ -1,9 +1,6 @@
 #======================================================================================================================#
 # Source code, Include path and predefined macros                                                                      #
 #======================================================================================================================#
-BUILD_DIR ?= build
-OBJ_DIR   ?= obj
-
 CC_SRC  := $(wildcard *.c)
 CC_SRC  += $(wildcard platform/*.c)
 CC_SRC  += $(wildcard platform/math/*.c)
@@ -102,7 +99,7 @@ ifeq ($(OS),Windows_NT)
 	CC      := $(CROSS)gcc
 	STRIP   := $(CROSS)strip
 	SIZE    := $(CROSS)size
-	OUT     := $(BUILD_DIR)/arm_2d.exe
+	OUT     := build/arm_2d.exe
 	RM      := cmd /c rd /s /q
 
 	CC_INC  += sdl2/32/include
@@ -111,14 +108,14 @@ ifeq ($(OS),Windows_NT)
 	CCFLAG  +=  -w
 	LDFLAG  +=  -Wl,--warn-common
 	LDFLAG  +=  -Wl,--gc-sections
-app: $(BUILD_DIR)/SDL2.dll $(OUT)
+app: build/SDL2.dll $(OUT)
 
 else ifeq ($(shell uname), Darwin)
     # Code for OS X
 	CC      := $(CROSS)gcc
 	STRIP   := $(CROSS)strip
 	SIZE    := $(CROSS)size
-	OUT     := $(BUILD_DIR)/arm_2d
+	OUT     := build/arm_2d
 	RM      := rm -rf
 	CCFLAG  += -D_THREAD_SAFE
 	CCFLAG  += -ffast-math -Wno-deprecated-ofast -Wno-unknown-warning-option
@@ -128,10 +125,10 @@ else ifeq ($(shell uname), Darwin)
 app: $(OUT)
 
 else
-	CC      := $(CROSS)gcc
+	CC      := $(CROSS)clang
 	STRIP   := $(CROSS)strip
 	SIZE    := $(CROSS)size
-	OUT     := $(BUILD_DIR)/arm_2d
+	OUT     := build/arm_2d
 	RM      := rm -rf
 	CCFLAG  +=  -w
 	LD_LIB  := SDL2 m
@@ -155,7 +152,7 @@ LDFLAG  +=  -lpthread
 #CC_DEF  += __ARM_2D_DEBUG__
 
 # develop SVE2
-# CCFLAG  += -march=armv8-a+sve2 -fno-vectorize -fno-slp-vectorize -msve-vector-bits=128
+# CCFLAG  += -march=armv8-a+sve2 #-fno-vectorize -fno-slp-vectorize #-msve-vector-bits=128
 
 ifeq ($(OS),Windows_NT)
 	# Windows GCC has a known compilation issue for -O0
@@ -164,25 +161,25 @@ ifeq ($(OS),Windows_NT)
 	LDFLAG  +=  -flto
 else
 	# For other platforms, we are allowed to set the optimisation level
-	CCFLAG  +=  -Ofast
-	CCFLAG  +=  -flto
-	LDFLAG  +=  -flto
+	CCFLAG  +=  -O0
+	#CCFLAG  +=  -flto
+	#LDFLAG  +=  -flto
 endif
 #================================== DO NOT MODIFY UNLESS YOU KNOW THE CONSEQUENCES ====================================#
 .DEFAULT_GOAL = all
 _Comma := ,
 
-ifeq (${wildcard $(OBJ_DIR)},)
-$(shell mkdir $(OBJ_DIR))
+ifeq (${wildcard obj},)
+$(shell mkdir obj)
 endif
 
-ifeq (${wildcard $(BUILD_DIR)},)
-$(shell mkdir $(BUILD_DIR))
+ifeq (${wildcard build},)
+$(shell mkdir build)	
 endif
 
-CC_OBJ := $(addprefix $(OBJ_DIR)/,$(addsuffix .o,$(notdir $(CC_SRC))))
+CC_OBJ := $(addprefix obj/,$(addsuffix .o,$(notdir $(CC_SRC))))
 
-$(foreach src,$(CC_SRC),$(eval $(OBJ_DIR)/$(notdir $(src)).o : $(src)))
+$(foreach src,$(CC_SRC),$(eval obj/$(notdir $(src)).o : $(src)))
 
 -include $(CC_OBJ:%.o=%.d)
 
@@ -196,9 +193,9 @@ all: app
 	@echo Build Completed.
 
 #----------------------------------------------------------------------------------------------------------------------#
-$(BUILD_DIR)/SDL2.dll:
+build/SDL2.dll:
 	@echo Copy SDL2.dll
-	@-cmd /c copy sdl2\32\bin\SDL2.dll "$(subst /,\,$(BUILD_DIR))\SDL2.dll"
+	@-cmd /c copy sdl2\32\bin\SDL2.dll build\SDL2.dll
 
 #----------------------------------------------------------------------------------------------------------------------#
 $(OUT): $(CC_OBJ)
@@ -206,13 +203,13 @@ $(OUT): $(CC_OBJ)
 	@$(CC) $(LDObject) $(LDSuffix) -o $(OUT)
 
 #----------------------------------------------------------------------------------------------------------------------#
-$(OBJ_DIR)/%.c.o:
+obj/%.c.o:
 	@echo Compile $(@F:.o=) ...
 	@$(CC) -c $< -o $@ $(CCSuffix)
 
 #----------------------------------------------------------------------------------------------------------------------#
 .PHONY: clean
 clean:
-	@-$(RM) $(BUILD_DIR)
-	@-$(RM) $(OBJ_DIR)
+	@-$(RM) build
+	@-$(RM) obj
 	@echo Clean Completed.
